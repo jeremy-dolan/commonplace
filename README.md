@@ -1,8 +1,9 @@
 # commonplace-checkpoint
 
-Periodically checkpoint the live Commonplace working tree into its existing,
-separate local Git repository. Python 3.9+ and Git; no third-party dependencies.
-The scheduler is macOS launchd.
+Periodically checkpoint a working tree, such as a folder synced by Google Drive,
+Dropbox or iCloud, into its separate local Git repository. Nothing depends on a
+particular sync service. Python 3.9+ and Git; no third-party dependencies. The
+scheduler is macOS launchd.
 
 ## Setup
 
@@ -140,13 +141,13 @@ staged changes, resolve those first. Do not put the override into the LaunchAgen
 
 ## Limits
 
-Polling records observed snapshots, not every individual edit. Google Drive can
-still be syncing during a checkpoint, and there is no transactional guarantee
+Polling records observed snapshots, not every individual edit. A sync service
+can still be syncing during a checkpoint, and there is no transactional guarantee
 across files. Concurrent manual Git operations are not safe: unload the job
 before doing manual index, branch or working-tree operations. Git operations
 may have external side effects if user-configured filters are present.
 
-The local repository protects against deletion from Drive but not disk failure
+The local repository protects against deletion from the synced folder but not disk failure
 or laptop loss. Back up `~/.commonplace/repo.git` independently (e.g. encrypted
 Time Machine). Deleted personal information remains in Git history. The log is
 append-only and not rotated automatically.
@@ -161,5 +162,5 @@ python3 -m unittest discover -s tests -v
 ```
 
 The tests use temporary repositories with separate Git directories; they never
-access the real Commonplace working tree. Actual launchd execution and Google
-Drive syncing must be verified on macOS.
+access a real working tree. Actual launchd execution and folder syncing must be
+verified on macOS.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checkpoint a Google Drive working tree into its separate local Git directory."""
+"""Checkpoint a working tree (such as a synced cloud folder) into its separate local Git directory."""
 
 import argparse
 import fcntl
@@ -77,7 +77,7 @@ def check_deletions(args, deleted, tracked):
     if suspicious:
         message = f"large deletion detected: {deleted}/{tracked} tracked paths removed"
         if not args.allow_large_deletions:
-            raise CheckpointError(message + "; inspect Drive; use --allow-large-deletions only if intentional")
+            raise CheckpointError(message + "; inspect the working tree; use --allow-large-deletions only if intentional")
         log("WARNING: " + message + " (explicit override)", error=True)
 
 
