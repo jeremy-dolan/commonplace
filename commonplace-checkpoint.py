@@ -191,16 +191,22 @@ def track_failures(state_path, error, *, send=notify, now=None):
         log(f"WARNING: could not save {state_path}: {exc}", error=True)
 
 
-def write_launch_agent(args):
-    if sys.platform != "darwin":
-        raise CheckpointError("LaunchAgents are supported only on macOS")
-    verify_repo(args)
-    destination = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
-    destination.parent.mkdir(parents=True, exist_ok=True)
+PLIST = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
+
+
+def launchctl(*command):
+    return subprocess.run(["/bin/launchctl", *command], capture_output=True, text=True, timeout=30)
+
+
+def job_loaded():
+    return launchctl("print", f"gui/{os.getuid()}/{LABEL}").returncode == 0
+
+
+def launch_agent_config(args):
     log_path = str(args.git_dir.parent / "checkpoint.log")
-    config = {
+    return {
         "Label": LABEL,
-        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()),
+        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "run",
                              "--work-tree", str(args.work_tree), "--git-dir", str(args.git_dir),
                              "--notify"],
         "StartInterval": 3600,  # hourly
@@ -209,45 +215,53 @@ def write_launch_agent(args):
         "StandardOutPath": log_path,
         "StandardErrorPath": log_path,
     }
-    try:
-        with destination.open("xb") as f:
-            plistlib.dump(config, f)
-    except FileExistsError as exc:
-        raise CheckpointError(f"{destination} already exists; unload and remove it before regenerating") from exc
-    log(f"Wrote {destination}; it runs from your next login, or start it now with launchctl bootstrap")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--work-tree", type=Path, required=True,
-                        help="the folder to checkpoint")
-    parser.add_argument("--git-dir", type=Path,
-                        help="its separate Git directory (default: where the working tree's .git file points)")
-    parser.add_argument("--dry-run", action="store_true", help="show changes without staging or committing")
-    parser.add_argument("--allow-large-deletions", action="store_true", help="manual override for intentional bulk deletions")
-    parser.add_argument("--write-launch-agent", action="store_true", help="write the LaunchAgent plist to ~/Library/LaunchAgents. It runs from "
-                        "your next login; use `launchctl bootstrap` to start it now")
-    parser.add_argument("--notify", action="store_true",
-                        help="show a macOS notification when checkpoints start failing, daily while they "
-                        "keep failing, and when they recover (the LaunchAgent uses this)")
-    args = parser.parse_args()
-    args.work_tree = args.work_tree.expanduser().resolve()
-    if args.git_dir is not None:
-        args.git_dir = args.git_dir.expanduser().resolve()
-    # Under launchd, PATH is /usr/bin:/bin:/usr/sbin:/sbin, so this finds Apple's Git.
-    args.git = shutil.which("git")
-    if not args.git:
-        parser.error("git executable not found")
-    if args.write_launch_agent and (args.dry_run or args.allow_large_deletions or args.notify):
-        parser.error("--write-launch-agent cannot be combined with checkpoint flags")
-    if args.write_launch_agent:
-        try:
-            find_git_dir(args)
-            write_launch_agent(args)
-            return 0
-        except (CheckpointError, OSError) as exc:
-            log(f"ERROR: {exc}", error=True)
-            return 1
+def install(args):
+    if sys.platform != "darwin":
+        raise CheckpointError("LaunchAgents are supported only on macOS")
+    find_git_dir(args)
+    verify_repo(args)
+    config = launch_agent_config(args)
+    if args.show:
+        sys.stdout.write(plistlib.dumps(config).decode())
+        return
+    if PLIST.exists() or job_loaded():
+        raise CheckpointError(f"{LABEL} is already installed; run uninstall first")
+    PLIST.parent.mkdir(parents=True, exist_ok=True)
+    with PLIST.open("xb") as f:
+        plistlib.dump(config, f)
+    result = launchctl("bootstrap", f"gui/{os.getuid()}", str(PLIST))
+    if result.returncode:
+        PLIST.unlink()  # Don't leave a plist that launchd would load at next login.
+        raise CheckpointError(f"launchctl bootstrap failed: {(result.stderr or result.stdout).strip()}; "
+                              "nothing was installed")
+    print(f"Installed and started {LABEL}")
+    print(f"  plist:      {PLIST}")
+    print("  runs:       now, then hourly and at each login")
+    print(f"  work tree:  {args.work_tree}")
+    print(f"  Git dir:    {args.git_dir}")
+    print(f"  log:        {config['StandardOutPath']}")
+    print(f"To remove it: python3 {Path(__file__).resolve()} uninstall")
+
+
+def uninstall(args):
+    loaded, present = job_loaded(), PLIST.exists()
+    if not loaded and not present:
+        print(f"{LABEL} is not installed; nothing to do")
+        return
+    if loaded:
+        result = launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
+        if result.returncode:
+            raise CheckpointError(f"launchctl bootout failed: {(result.stderr or result.stdout).strip()}")
+        print(f"Stopped {LABEL}")
+    if present:
+        PLIST.unlink()
+        print(f"Removed {PLIST}")
+    print("Git history, the log and the notification state were left in place")
+
+
+def run(args):
     error = None
     try:
         find_git_dir(args)
@@ -273,6 +287,62 @@ def main():
     if args.notify and args.git_dir is not None:
         track_failures(args.git_dir.parent / "checkpoint-state.json", error)
     return 1 if error else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", metavar="command")
+
+    paths = argparse.ArgumentParser(add_help=False)
+    paths.add_argument("--work-tree", type=Path, required=True,
+                       help="the folder to checkpoint")
+    paths.add_argument("--git-dir", type=Path,
+                       help="its separate Git directory (default: where the working tree's .git file points)")
+
+    run_parser = commands.add_parser("run", parents=[paths], help="take a checkpoint now",
+                                     description="Commit any changes in the working tree as a checkpoint.")
+    run_parser.add_argument("--dry-run", action="store_true", help="show changes without staging or committing")
+    run_parser.add_argument("--allow-large-deletions", action="store_true",
+                            help="manual override for intentional bulk deletions")
+    run_parser.add_argument("--notify", action="store_true",
+                            help="show a macOS notification when checkpoints start failing, daily while they "
+                            "keep failing, and when they recover (the LaunchAgent uses this)")
+
+    install_parser = commands.add_parser(
+        "install", parents=[paths], help="install and start the hourly LaunchAgent",
+        description=f"Write {PLIST} and start it with launchctl bootstrap. It runs immediately, "
+                    "then hourly and at each login.")
+    install_parser.add_argument("--show", action="store_true",
+                                help="print the LaunchAgent plist without installing anything")
+
+    commands.add_parser(
+        "uninstall", help="stop the LaunchAgent and remove its plist",
+        description="Stop the job with launchctl bootout and delete its plist. "
+                    "Git history, the log and the notification state are kept.")
+
+    args = parser.parse_args()
+    if args.command is None:
+        parser.print_help()
+        return 2
+    if args.command == "uninstall":
+        handler = uninstall
+    else:
+        args.work_tree = args.work_tree.expanduser().resolve()
+        if args.git_dir is not None:
+            args.git_dir = args.git_dir.expanduser().resolve()
+        # Under launchd, PATH is /usr/bin:/bin:/usr/sbin:/sbin, so this finds Apple's Git.
+        args.git = shutil.which("git")
+        if not args.git:
+            parser.error("git executable not found")
+        if args.command == "run":
+            return run(args)
+        handler = install
+    try:
+        handler(args)
+        return 0
+    except (CheckpointError, OSError, subprocess.TimeoutExpired) as exc:
+        log(f"ERROR: {exc}", error=True)
+        return 1
 
 
 if __name__ == "__main__":

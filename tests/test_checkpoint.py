@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -39,7 +40,7 @@ class CheckpointTests(unittest.TestCase):
         (self.work / path).write_text(content)
 
     def run_checkpoint(self, *args, ok=True):
-        result = subprocess.run([sys.executable, str(SCRIPT), "--work-tree", str(self.work),
+        result = subprocess.run([sys.executable, str(SCRIPT), "run", "--work-tree", str(self.work),
                                  "--git-dir", str(self.repo), *args], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0 if ok else 1, result.stdout + result.stderr)
         return result.stdout + result.stderr
@@ -91,7 +92,7 @@ class CheckpointTests(unittest.TestCase):
 
     def test_git_dir_found_from_work_tree(self):
         self.write("new.md", "new")
-        result = subprocess.run([sys.executable, str(SCRIPT), "--work-tree", str(self.work)],
+        result = subprocess.run([sys.executable, str(SCRIPT), "run", "--work-tree", str(self.work)],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1 added", result.stdout)
@@ -100,11 +101,32 @@ class CheckpointTests(unittest.TestCase):
         plain = Path(self.temp.name) / "plain"
         plain.mkdir()
         subprocess.check_call(["git", "init", "-q", str(plain)])
-        result = subprocess.run([sys.executable, str(SCRIPT), "--work-tree", str(plain)],
+        result = subprocess.run([sys.executable, str(SCRIPT), "run", "--work-tree", str(plain)],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("inside the working tree", result.stderr)
         self.assertFalse((plain / "checkpoint.lock").exists())
+
+    def test_no_command_shows_help(self):
+        result = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("install", result.stdout)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    @unittest.skipUnless(sys.platform == "darwin", "LaunchAgents are macOS-only")
+    def test_install_show_prints_plist_without_installing(self):
+        home = Path(self.temp.name) / "home"
+        home.mkdir()
+        result = subprocess.run([sys.executable, str(SCRIPT), "install", "--show", "--work-tree", str(self.work)],
+                                capture_output=True, env={**os.environ, "HOME": str(home)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = plistlib.loads(result.stdout)
+        arguments = config["ProgramArguments"]
+        self.assertEqual(arguments[2], "run")
+        self.assertIn("--notify", arguments)
+        self.assertEqual(arguments[arguments.index("--git-dir") + 1], str(self.repo.resolve()))
+        self.assertEqual(config["StartInterval"], 3600)
+        self.assertFalse((home / "Library").exists())
 
     def test_lock(self):
         self.write("new.md", "new")

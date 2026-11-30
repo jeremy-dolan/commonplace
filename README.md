@@ -23,9 +23,9 @@ inside the working tree. Pass `--git-dir` to name the Git directory explicitly;
 the script then refuses to run if the `.git` file points anywhere else.
 
 The lock, log and notification state live next to the Git directory. For a Git
-directory at `~/.commonplace/repo.git`, they are `~/.commonplace/checkpoint.lock`,
-`checkpoint.log` and `checkpoint-state.json`. The script uses the `git` found on
-`PATH`; under launchd that is `/usr/bin/git`.
+directory at `~/.commonplace/repo.git`, they are
+`~/.commonplace/checkpoint.lock`, `checkpoint.log` and `checkpoint-state.json`.
+The script uses the `git` found on `PATH`; under launchd that is `/usr/bin/git`.
 
 Before enabling automation, edit `~/.commonplace/repo.git/info/exclude` to add
 local-only ignore patterns. Suggested starting point (adjust to your needs):
@@ -44,33 +44,35 @@ snapshot before enabling unattended operation.
 
 ```sh
 cd ~/code/commonplace
-python3 commonplace-checkpoint.py --work-tree "$wt" --dry-run
-python3 commonplace-checkpoint.py --work-tree "$wt"
+python3 commonplace-checkpoint.py run --work-tree "$wt" --dry-run
+python3 commonplace-checkpoint.py run --work-tree "$wt"
 ```
 
 A dry run lists changes but does not stage or commit them. It still checks
 repository identity, the lock, and deletion safeguards. Clean scheduled runs
-produce no log output.
+produce no log output. Running the script with no command only shows help.
 
 ## Install the LaunchAgent
 
 Run from the source directory, using the persistent Python installation you
-want launchd to use:
+want launchd to use. Preview the plist first if you like; `--show` changes
+nothing:
 
 ```sh
-python3 commonplace-checkpoint.py --work-tree "$wt" --write-launch-agent
-plist="$HOME/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist"
-plutil -lint "$plist"
-launchctl bootstrap "gui/$(id -u)" "$plist"
+python3 commonplace-checkpoint.py install --work-tree "$wt" --show
+python3 commonplace-checkpoint.py install --work-tree "$wt"
 ```
 
-The generated plist contains absolute paths to Python, this script, the working
-tree, and the Git directory. It runs hourly (`StartInterval=3600`), with
-`RunAtLoad=true` and `ProcessType=Background`. Do not move the script or remove
-the Python installation while it is loaded. The generator refuses to overwrite
-an existing plist. It doesn't start the job itself, but launchd loads every
-plist in `~/Library/LaunchAgents` at login, so writing it installs the job from
-your next login onward. `launchctl bootstrap` starts it immediately.
+`install` writes
+`~/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist` and starts
+it with `launchctl bootstrap`, so the first checkpoint runs immediately. After
+that it runs hourly and at each login. It prints what it installed, refuses if
+the job is already installed, and removes the plist again if launchd won't start
+it.
+
+The plist contains absolute paths to Python, this script, the working tree, and
+the Git directory found at install time. Do not move the script or remove that
+Python installation while the job is installed.
 
 Inspect or trigger the job:
 
@@ -80,25 +82,26 @@ launchctl kickstart "gui/$(id -u)/net.jeremydolan.commonplace.checkpoint"
 tail -f ~/.commonplace/checkpoint.log
 ```
 
-Stop the job:
+To remove it:
 
 ```sh
-launchctl bootout "gui/$(id -u)/net.jeremydolan.commonplace.checkpoint"
+python3 commonplace-checkpoint.py uninstall
 ```
 
-To change its configuration, stop it, remove the plist, generate it again,
-and bootstrap it. To uninstall, stop it and remove the plist. Neither operation
-deletes Git history. If macOS denies the LaunchAgent access to the synced
-folder, inspect the log and resolve the relevant filesystem permission; no
-blanket permissions are automatically granted.
+`uninstall` stops the job with `launchctl bootout` and deletes the plist. It
+leaves the Git history, the log and the notification state in place. To change
+the job's configuration, run `uninstall`, then `install` with the new options.
+If macOS denies the job access to the synced folder, inspect the log and resolve
+the relevant filesystem permission; no blanket permissions are automatically
+granted.
 
 ## Failure notifications
 
 The LaunchAgent runs the script with `--notify`, so a failing scheduled
 checkpoint doesn't go unnoticed. It shows a macOS notification when checkpoints
 start failing, once a day while they keep failing, and once when they recover.
-Successful runs stay silent. Manual runs don't notify unless you pass `--notify`,
-because their errors already appear in the terminal.
+Successful runs stay silent. Manual runs don't notify unless you pass `--notify`
+to `run`, because their errors already appear in the terminal.
 
 `~/.commonplace/checkpoint-state.json` records whether the last result was a
 failure and when you were last notified. Deleting it is safe; the next failure
@@ -139,24 +142,26 @@ initial snapshot without deleting working files (review first).
 If a large deletion is intentional, manually run:
 
 ```sh
-python3 commonplace-checkpoint.py --work-tree "$wt" --allow-large-deletions
+python3 commonplace-checkpoint.py run --work-tree "$wt" --allow-large-deletions
 ```
 
 The override applies only to that invocation. If an earlier failure has left
-staged changes, resolve those first. Do not put the override into the LaunchAgent.
+staged changes, resolve those first. Do not put the override into the
+LaunchAgent.
 
 ## Limits
 
 Polling records observed snapshots, not every individual edit. A sync service
-can still be syncing during a checkpoint, and there is no transactional guarantee
-across files. Concurrent manual Git operations are not safe: unload the job
-before doing manual index, branch or working-tree operations. Git operations
-may have external side effects if user-configured filters are present.
+can still be syncing during a checkpoint, and there is no transactional
+guarantee across files. Concurrent manual Git operations are not safe: unload
+the job before doing manual index, branch or working-tree operations. Git
+operations may have external side effects if user-configured filters are
+present.
 
-The local repository protects against deletion from the synced folder but not disk failure
-or laptop loss. Back up `~/.commonplace/repo.git` independently (e.g. encrypted
-Time Machine). Deleted personal information remains in Git history. The log is
-append-only and not rotated automatically.
+The local repository protects against deletion from the synced folder but not
+disk failure or laptop loss. Back up `~/.commonplace/repo.git` independently
+(e.g. encrypted Time Machine). Deleted personal information remains in Git
+history. The log is append-only and not rotated automatically.
 
 V2: Drive API / Activity API attribution, content/version validation, and
 handling of ambiguous or multi-actor changes. No cloud API is used in V1.
