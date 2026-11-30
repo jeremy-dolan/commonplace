@@ -156,7 +156,8 @@ Recent commits:
   * e95b318 Change 4 files (+0 ~4 -0) (2 days ago)
 ```
 
-The last check is the most recent checkpoint run, scheduled or manual (dry runs
+The last check is the most recent checkpoint run of the configured working
+tree, scheduled or manual (dry runs and one-off checkpoints of other folders
 don't count). If it failed, status shows the error, how long checkpoints have
 been failing, and where the log is. Pending changes are what the next
 checkpoint would commit.
@@ -219,7 +220,8 @@ The LaunchAgent runs the script with `--notify`, so a failing scheduled
 checkpoint doesn't go unnoticed. It shows a macOS notification when checkpoints
 start failing, once a day while they keep failing, and once when they recover.
 Successful runs stay silent. Manual runs don't notify unless you pass `--notify`
-to `checkpoint`, because their errors already appear in the terminal.
+to `checkpoint`, because their errors already appear in the terminal. Dry runs
+and checkpoints of folders other than the configured one never notify.
 
 `~/.commonplace/checkpoint-state.json` records whether the last result was a
 failure and when you were last notified. Deleting it is safe; the next failure

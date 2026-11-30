@@ -202,11 +202,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(message(many, {}), "Change 4 files (+1 ~2 -1)")
 
     def test_ordinary_repository(self):
-        plain = Path(self.temp.name) / "plain"
-        plain.mkdir()
-        for command in (["init", "-q", "-b", "main"], ["config", "user.name", "Test User"],
-                        ["config", "user.email", "test@example.invalid"]):
-            subprocess.check_call(["git", "-C", str(plain), *command])
+        plain = self.make_ordinary_repo("plain")
         (plain / "note.md").write_text("note")
         result = self.cli("checkpoint", "--work-tree", str(plain))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -307,6 +303,37 @@ class CheckpointTests(unittest.TestCase):
     def test_dry_run_not_recorded(self):
         self.run_checkpoint("--dry-run")
         self.assertFalse((self.tool_dir / "last-check.json").exists())
+
+    def test_dry_run_leaves_notification_state(self):
+        # A successful dry run must not announce that failing checkpoints recovered.
+        self.tool_dir.mkdir()
+        state = self.tool_dir / "checkpoint-state.json"
+        state.write_text(json.dumps({"failing": True, "since": 0, "notified": time.time()}))
+        before = state.read_text()
+        self.run_checkpoint("--dry-run", "--notify")
+        self.assertEqual(state.read_text(), before)
+
+    def make_ordinary_repo(self, name):
+        path = Path(self.temp.name) / name
+        path.mkdir()
+        for command in (["init", "-q", "-b", "main"], ["config", "user.name", "Test User"],
+                        ["config", "user.email", "test@example.invalid"]):
+            subprocess.check_call(["git", "-C", str(path), *command])
+        return path
+
+    def test_only_configured_repo_is_recorded(self):
+        self.write_config()
+        self.git("checkout", "-q", "--detach")
+        self.assertEqual(self.cli("checkpoint").returncode, 1)
+        other = self.make_ordinary_repo("other")
+        (other / "note.md").write_text("note")
+        result = self.cli("checkpoint", "--work-tree", str(other))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Last check:      just now, failed\n", self.cli("status").stdout)
+        # Naming the configured repository explicitly still records it.
+        self.git("checkout", "-q", "main")
+        self.run_checkpoint()
+        self.assertIn("Last check:      just now, no changes", self.cli("status").stdout)
 
     def test_record_check_tracks_failing_since(self):
         path = Path(self.temp.name) / "last-check.json"

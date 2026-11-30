@@ -3,6 +3,7 @@
 
 import argparse
 import configparser
+import contextlib
 import fcntl
 import json
 import os
@@ -563,14 +564,28 @@ def print_work_tree(args):
     print(config[0])
 
 
-def run(args):
-    error = result = None
+def is_configured_repo(args):
+    """Whether args name the configured repository, or none is configured yet."""
     try:
-        resolve_paths(args)
-        if not args.git_dir.is_dir():
-            raise CheckpointError("Git directory is missing")
-        HOME_DIR.mkdir(parents=True, exist_ok=True)
-        with LOCK.open("a") as lock:
+        config = read_config()
+    except CheckpointError:
+        return False
+    return config is None or config == (args.work_tree, args.git_dir)
+
+
+def run(args):
+    # Only the configured repository's results are recorded and notified, so a
+    # one-off checkpoint of another folder can't hide its failures. Paths from
+    # the config are that repository, even if resolving them failed.
+    configured = args.work_tree is None
+    error = result = None
+    with contextlib.ExitStack() as stack:
+        try:
+            resolve_paths(args)
+            if not args.git_dir.is_dir():
+                raise CheckpointError("Git directory is missing")
+            HOME_DIR.mkdir(parents=True, exist_ok=True)
+            lock = stack.enter_context(LOCK.open("a"))
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -578,17 +593,20 @@ def run(args):
                     log("Another checkpoint is running; skipped")
                 return 0  # Not a result, so it doesn't change the failure state.
             result = checkpoint(args)
-    except (CheckpointError, OSError) as exc:
-        log(f"ERROR: {exc}", error=True)
-        error = exc
-    except Exception as exc:  # A bug in this script shouldn't fail silently either.
-        log(f"ERROR: unexpected {type(exc).__name__}: {exc}", error=True)
-        traceback.print_exc()
-        error = exc
-    if not args.dry_run:
-        record_check(LAST_CHECK, error, result)
-    if args.notify:
-        track_failures(STATE, error)
+        except (CheckpointError, OSError) as exc:
+            log(f"ERROR: {exc}", error=True)
+            error = exc
+        except Exception as exc:  # A bug in this script shouldn't fail silently either.
+            log(f"ERROR: unexpected {type(exc).__name__}: {exc}", error=True)
+            traceback.print_exc()
+            error = exc
+        # Still holding the lock (if it was taken), so a checkpoint that starts
+        # now can't record its result before this one's. A dry run proves
+        # nothing about staging and committing, so it records nothing either.
+        if not args.dry_run and (configured or is_configured_repo(args)):
+            record_check(LAST_CHECK, error, result)
+            if args.notify:
+                track_failures(STATE, error)
     return 1 if error else 0
 
 
