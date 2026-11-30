@@ -1,4 +1,4 @@
-# commonplace-checkpoint
+# commonplace
 
 Periodically checkpoint a working tree, such as a folder synced by Google Drive,
 Dropbox or iCloud, into its separate local Git repository. Nothing depends on a
@@ -8,10 +8,10 @@ scheduler is macOS launchd.
 ## Setup
 
 Place this project's files in `~/code/commonplace/` and link the script onto
-your `PATH` (here `~/.local/bin`) as `commonplace-checkpoint`:
+your `PATH` (here `~/.local/bin`) as `commonplace`:
 
 ```sh
-ln -s ~/code/commonplace/commonplace-checkpoint.py ~/.local/bin/commonplace-checkpoint
+ln -s ~/code/commonplace/commonplace.py ~/.local/bin/commonplace
 ```
 
 The link runs the script with the first `python3` on your `PATH`. Every
@@ -50,8 +50,8 @@ versions. Other binary types are not automatically excluded. Review the initial
 snapshot before enabling unattended operation.
 
 ```sh
-commonplace-checkpoint run --work-tree "$wt" --dry-run
-commonplace-checkpoint run --work-tree "$wt"
+commonplace checkpoint --work-tree "$wt" --dry-run
+commonplace checkpoint --work-tree "$wt"
 ```
 
 A dry run lists changes but does not stage or commit them. It still checks
@@ -63,8 +63,8 @@ produce no log output. Running the script with no command only shows help.
 Preview the plist first if you like; `--show` changes nothing:
 
 ```sh
-commonplace-checkpoint install --work-tree "$wt" --show
-commonplace-checkpoint install --work-tree "$wt"
+commonplace install --work-tree "$wt" --show
+commonplace install --work-tree "$wt"
 ```
 
 `install` writes
@@ -82,7 +82,7 @@ different Python, such as Apple's, which Homebrew upgrades don't affect, run
 `install` with it directly:
 
 ```sh
-/usr/bin/python3 ~/code/commonplace/commonplace-checkpoint.py install --work-tree "$wt"
+/usr/bin/python3 ~/code/commonplace/commonplace.py install --work-tree "$wt"
 ```
 
 Do not move the script or remove that Python installation while the job is
@@ -91,7 +91,7 @@ installed.
 Check on it:
 
 ```sh
-commonplace-checkpoint status
+commonplace status
 ```
 
 `status` shows whether the job is installed and loaded, its last exit code, the
@@ -109,7 +109,7 @@ tail -f ~/.commonplace/checkpoint.log
 To remove it:
 
 ```sh
-commonplace-checkpoint uninstall
+commonplace uninstall
 ```
 
 `uninstall` stops the job with `launchctl bootout` and deletes the plist. It
@@ -125,7 +125,7 @@ The LaunchAgent runs the script with `--notify`, so a failing scheduled
 checkpoint doesn't go unnoticed. It shows a macOS notification when checkpoints
 start failing, once a day while they keep failing, and once when they recover.
 Successful runs stay silent. Manual runs don't notify unless you pass `--notify`
-to `run`, because their errors already appear in the terminal.
+to `checkpoint`, because their errors already appear in the terminal.
 
 `~/.commonplace/checkpoint-state.json` records whether the last result was a
 failure and when you were last notified. Deleting it is safe; the next failure
@@ -166,7 +166,7 @@ initial snapshot without deleting working files (review first).
 If a large deletion is intentional, manually run:
 
 ```sh
-commonplace-checkpoint run --work-tree "$wt" --allow-large-deletions
+commonplace checkpoint --work-tree "$wt" --allow-large-deletions
 ```
 
 The override applies only to that invocation. If an earlier failure has left

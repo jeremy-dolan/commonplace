@@ -207,7 +207,7 @@ def launch_agent_config(args):
     log_path = str(args.git_dir.parent / "checkpoint.log")
     return {
         "Label": LABEL,
-        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "run",
+        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "checkpoint",
                              "--work-tree", str(args.work_tree), "--git-dir", str(args.git_dir),
                              "--notify"],
         "StartInterval": 3600,  # hourly
@@ -352,12 +352,13 @@ def main():
     paths.add_argument("--git-dir", type=Path,
                        help="its separate Git directory (default: where the working tree's .git file points)")
 
-    run_parser = commands.add_parser("run", parents=[paths], help="take a checkpoint now",
-                                     description="Commit any changes in the working tree as a checkpoint.")
-    run_parser.add_argument("--dry-run", action="store_true", help="show changes without staging or committing")
-    run_parser.add_argument("--allow-large-deletions", action="store_true",
+    checkpoint_parser = commands.add_parser(
+        "checkpoint", parents=[paths], help="take a checkpoint now",
+        description="Commit any changes in the working tree as a checkpoint.")
+    checkpoint_parser.add_argument("--dry-run", action="store_true", help="show changes without staging or committing")
+    checkpoint_parser.add_argument("--allow-large-deletions", action="store_true",
                             help="manual override for intentional bulk deletions")
-    run_parser.add_argument("--notify", action="store_true",
+    checkpoint_parser.add_argument("--notify", action="store_true",
                             help="show a macOS notification when checkpoints start failing, daily while they "
                             "keep failing, and when they recover (the LaunchAgent uses this)")
 
@@ -392,7 +393,7 @@ def main():
         args.git = shutil.which("git")
         if not args.git:
             parser.error("git executable not found")
-        if args.command == "run":
+        if args.command == "checkpoint":
             return run(args)
         handler = install
     try:

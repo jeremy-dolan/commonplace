@@ -9,10 +9,10 @@ import sys
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "commonplace-checkpoint.py"
-_spec = importlib.util.spec_from_file_location("commonplace_checkpoint", SCRIPT)
-checkpoint = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(checkpoint)
+SCRIPT = Path(__file__).resolve().parents[1] / "commonplace.py"
+_spec = importlib.util.spec_from_file_location("commonplace", SCRIPT)
+commonplace = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(commonplace)
 
 
 class CheckpointTests(unittest.TestCase):
@@ -40,7 +40,7 @@ class CheckpointTests(unittest.TestCase):
         (self.work / path).write_text(content)
 
     def run_checkpoint(self, *args, ok=True):
-        result = subprocess.run([sys.executable, str(SCRIPT), "run", "--work-tree", str(self.work),
+        result = subprocess.run([sys.executable, str(SCRIPT), "checkpoint", "--work-tree", str(self.work),
                                  "--git-dir", str(self.repo), *args], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0 if ok else 1, result.stdout + result.stderr)
         return result.stdout + result.stderr
@@ -92,7 +92,7 @@ class CheckpointTests(unittest.TestCase):
 
     def test_git_dir_found_from_work_tree(self):
         self.write("new.md", "new")
-        result = subprocess.run([sys.executable, str(SCRIPT), "run", "--work-tree", str(self.work)],
+        result = subprocess.run([sys.executable, str(SCRIPT), "checkpoint", "--work-tree", str(self.work)],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1 added", result.stdout)
@@ -101,7 +101,7 @@ class CheckpointTests(unittest.TestCase):
         plain = Path(self.temp.name) / "plain"
         plain.mkdir()
         subprocess.check_call(["git", "init", "-q", str(plain)])
-        result = subprocess.run([sys.executable, str(SCRIPT), "run", "--work-tree", str(plain)],
+        result = subprocess.run([sys.executable, str(SCRIPT), "checkpoint", "--work-tree", str(plain)],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("inside the working tree", result.stderr)
@@ -122,7 +122,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         config = plistlib.loads(result.stdout)
         arguments = config["ProgramArguments"]
-        self.assertEqual(arguments[2], "run")
+        self.assertEqual(arguments[2], "checkpoint")
         self.assertIn("--notify", arguments)
         self.assertEqual(arguments[arguments.index("--git-dir") + 1], str(self.repo.resolve()))
         self.assertEqual(config["StartInterval"], 3600)
@@ -138,7 +138,7 @@ class CheckpointTests(unittest.TestCase):
         env = {**os.environ, "HOME": str(home)}
         plist = subprocess.run([sys.executable, str(SCRIPT), "install", "--show", "--work-tree", str(self.work)],
                                capture_output=True, env=env, check=True).stdout
-        (agents / f"{checkpoint.LABEL}.plist").write_bytes(plist)
+        (agents / f"{commonplace.LABEL}.plist").write_bytes(plist)
         (self.repo.parent / "checkpoint-state.json").write_text('{"failing": true, "since": 0}')
         result = subprocess.run([sys.executable, str(SCRIPT), "status"], capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -180,7 +180,7 @@ class FailureNotificationTests(unittest.TestCase):
         def send(message):
             self.sent.append(message)
             return self.deliver
-        checkpoint.track_failures(self.state, error, send=send, now=hours * 3600)
+        commonplace.track_failures(self.state, error, send=send, now=hours * 3600)
 
     def test_success_while_working_is_silent(self):
         self.run_at(0)
