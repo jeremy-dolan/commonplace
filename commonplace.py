@@ -394,7 +394,9 @@ def run(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Run '%(prog)s COMMAND --help' for a command's options.")
     commands = parser.add_subparsers(dest="command", metavar="command")
 
     paths = argparse.ArgumentParser(add_help=False)
