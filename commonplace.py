@@ -2,6 +2,7 @@
 """Checkpoint a working tree (such as a synced cloud folder) into its separate local Git directory."""
 
 import argparse
+import configparser
 import fcntl
 import json
 import os
@@ -16,6 +17,13 @@ import traceback
 from datetime import datetime
 
 LABEL = "net.jeremydolan.commonplace.checkpoint"
+# Everything this tool owns lives here: the config written by install, plus the
+# lock, log and notification state used by checkpoints.
+HOME_DIR = Path.home() / ".commonplace"
+CONFIG = HOME_DIR / "config"
+LOCK = HOME_DIR / "checkpoint.lock"
+LOG = HOME_DIR / "checkpoint.log"
+STATE = HOME_DIR / "checkpoint-state.json"
 REMIND_AFTER = 24 * 60 * 60  # seconds between "still failing" notifications
 
 
@@ -66,11 +74,49 @@ def find_git_dir(args):
         if result.returncode:
             raise CheckpointError(f"{args.work_tree} is not a Git working tree")
         args.git_dir = Path(os.fsdecode(result.stdout).rstrip("\n")).resolve()
-    # The lock, log and state live next to the Git directory, so it must be outside
-    # the working tree or they would be checkpointed (and synced) themselves.
+    # A Git directory inside a synced working tree gets synced too, which can
+    # corrupt it; keeping it outside is the point of --separate-git-dir.
     if args.git_dir == args.work_tree or args.work_tree in args.git_dir.parents:
         raise CheckpointError("Git directory is inside the working tree; "
                               "set it up with git init --separate-git-dir")
+
+
+def read_config():
+    """Return (work_tree, git_dir) from the config, or None if there is no config."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        with CONFIG.open() as f:
+            parser.read_file(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, configparser.Error) as exc:
+        raise CheckpointError(f"cannot read {CONFIG}: {exc}") from exc
+    try:
+        section = parser["commonplace"]
+        return Path(section["work-tree"]).expanduser().resolve(), Path(section["git-dir"]).expanduser().resolve()
+    except KeyError as exc:
+        raise CheckpointError(f"{CONFIG} has no {exc} setting") from exc
+
+
+def config_text(work_tree, git_dir):
+    return ("# Written by `commonplace install`. Safe to edit; every command, including\n"
+            "# the scheduled checkpoint, reads it each time it runs.\n"
+            "[commonplace]\n"
+            f"work-tree = {work_tree}\n"
+            f"git-dir = {git_dir}\n")
+
+
+def resolve_paths(args):
+    """Take the working tree and Git directory from the options, else from the config."""
+    if args.work_tree is None:
+        if args.git_dir is not None:
+            raise CheckpointError("--git-dir needs --work-tree")
+        config = read_config()
+        if config is None:
+            raise CheckpointError(f"no working tree configured in {CONFIG}; pass --work-tree, "
+                                  "or record one with commonplace install --work-tree DIR")
+        args.work_tree, args.git_dir = config
+    find_git_dir(args)
 
 
 def verify_repo(args):
@@ -203,46 +249,54 @@ def job_loaded():
     return launchctl("print", f"gui/{os.getuid()}/{LABEL}").returncode == 0
 
 
-def launch_agent_config(args):
-    log_path = str(args.git_dir.parent / "checkpoint.log")
+def launch_agent_config():
+    # No paths here: the job reads the working tree and Git directory from CONFIG.
     return {
         "Label": LABEL,
-        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "checkpoint",
-                             "--work-tree", str(args.work_tree), "--git-dir", str(args.git_dir),
-                             "--notify"],
+        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "checkpoint", "--notify"],
         "StartInterval": 3600,  # hourly
         "RunAtLoad": True,
         "ProcessType": "Background",
-        "StandardOutPath": log_path,
-        "StandardErrorPath": log_path,
+        "StandardOutPath": str(LOG),
+        "StandardErrorPath": str(LOG),
     }
 
 
 def install(args):
     if sys.platform != "darwin":
         raise CheckpointError("LaunchAgents are supported only on macOS")
-    find_git_dir(args)
+    resolve_paths(args)
     verify_repo(args)
-    config = launch_agent_config(args)
+    plist = launch_agent_config()
+    text = config_text(args.work_tree, args.git_dir)
     if args.show:
-        sys.stdout.write(plistlib.dumps(config).decode())
+        print(f"# {CONFIG}")
+        sys.stdout.write(text)
+        print(f"\n# {PLIST}")
+        sys.stdout.write(plistlib.dumps(plist).decode())
         return
     if PLIST.exists() or job_loaded():
         raise CheckpointError(f"{LABEL} is already installed; run uninstall first")
+    # Write the config before starting the job: its first run happens immediately.
+    HOME_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG.with_name(CONFIG.name + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(CONFIG)
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     with PLIST.open("xb") as f:
-        plistlib.dump(config, f)
+        plistlib.dump(plist, f)
     result = launchctl("bootstrap", f"gui/{os.getuid()}", str(PLIST))
     if result.returncode:
         PLIST.unlink()  # Don't leave a plist that launchd would load at next login.
         raise CheckpointError(f"launchctl bootstrap failed: {(result.stderr or result.stdout).strip()}; "
-                              "nothing was installed")
+                              f"the job was not installed (the working tree is recorded in {CONFIG})")
     print(f"Installed and started {LABEL}")
-    print(f"  plist:      {PLIST}")
-    print("  runs:       now, then hourly and at each login")
+    print(f"  config:     {CONFIG}")
     print(f"  work tree:  {args.work_tree}")
     print(f"  Git dir:    {args.git_dir}")
-    print(f"  log:        {config['StandardOutPath']}")
+    print(f"  plist:      {PLIST}")
+    print("  runs:       now, then hourly and at each login")
+    print(f"  log:        {LOG}")
     print(f"To remove it: python3 {Path(__file__).resolve()} uninstall")
 
 
@@ -259,14 +313,11 @@ def uninstall(args):
     if present:
         PLIST.unlink()
         print(f"Removed {PLIST}")
-    print("Git history, the log and the notification state were left in place")
+    print("The config, Git history, log and notification state were left in place")
 
 
 def show_status(args):
     loaded, present = job_loaded(), PLIST.exists()
-    if not loaded and not present:
-        print(f"LaunchAgent:  not installed ({LABEL})")
-        return
     if loaded and present:
         info = launchctl("print", f"gui/{os.getuid()}/{LABEL}").stdout
         # Top-level fields of launchctl print are indented by exactly one tab.
@@ -275,26 +326,28 @@ def show_status(args):
               f"{fields.get('runs', '?')} runs since load")
     elif present:
         print("LaunchAgent:  plist present but not loaded; launchd will start it at next login")
-    else:
+    elif loaded:
         print("LaunchAgent:  loaded but its plist is missing; it will not come back after logout")
-    if not present:
-        return
-    with PLIST.open("rb") as f:
-        arguments = plistlib.load(f).get("ProgramArguments", [])
-    def option(name):
-        return Path(arguments[arguments.index(name) + 1]) if name in arguments[:-1] else None
-    work_tree, git_dir = option("--work-tree"), option("--git-dir")
-    print(f"Work tree:    {work_tree}")
-    print(f"Git dir:      {git_dir}")
-    if git_dir is None:
-        return
-    git_path = shutil.which("git")
-    if git_path:
-        result = subprocess.run([git_path, "--git-dir", str(git_dir), "log", "-1", "--format=%h %cr: %s"],
-                                capture_output=True, text=True, timeout=30)
-        print(f"Last commit:  {result.stdout.strip() if result.returncode == 0 else 'none'}")
+    else:
+        print(f"LaunchAgent:  not installed ({LABEL})")
     try:
-        state = json.loads((git_dir.parent / "checkpoint-state.json").read_text())
+        config = read_config()
+    except CheckpointError as exc:
+        print(f"Config:       {exc}")
+        config = None
+    else:
+        print(f"Config:       {CONFIG if config else 'none yet; install --work-tree DIR records one'}")
+    if config:
+        work_tree, git_dir = config
+        print(f"Work tree:    {work_tree}")
+        print(f"Git dir:      {git_dir}")
+        git_path = shutil.which("git")
+        if git_path:
+            result = subprocess.run([git_path, "--git-dir", str(git_dir), "log", "-1", "--format=%h %cr: %s"],
+                                    capture_output=True, text=True, timeout=30)
+            print(f"Last commit:  {result.stdout.strip() if result.returncode == 0 else 'none'}")
+    try:
+        state = json.loads(STATE.read_text())
     except (OSError, ValueError):
         state = {}
     if isinstance(state, dict) and state.get("failing") is True:
@@ -302,25 +355,25 @@ def show_status(args):
         print(f"Failures:     failing since {started}")
     else:
         print("Failures:     none recorded")
-    log_path = git_dir.parent / "checkpoint.log"
     try:
-        lines = log_path.read_text(errors="replace").splitlines()
+        lines = LOG.read_text(errors="replace").splitlines()
         last_line = lines[-1] if lines else "(empty)"
     except FileNotFoundError:
         last_line = "(no log yet)"
     except OSError as exc:
         last_line = f"(unreadable: {exc})"
-    print(f"Log:          {log_path}")
+    print(f"Log:          {LOG}")
     print(f"Last log:     {last_line}")
 
 
 def run(args):
     error = None
     try:
-        find_git_dir(args)
+        resolve_paths(args)
         if not args.git_dir.is_dir():
             raise CheckpointError("Git directory is missing")
-        with (args.git_dir.parent / "checkpoint.lock").open("a") as lock:
+        HOME_DIR.mkdir(parents=True, exist_ok=True)
+        with LOCK.open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -335,10 +388,8 @@ def run(args):
         log(f"ERROR: unexpected {type(exc).__name__}: {exc}", error=True)
         traceback.print_exc()
         error = exc
-    # Scheduled runs always pass --git-dir, so the state file has a home even if
-    # the working tree has gone missing.
-    if args.notify and args.git_dir is not None:
-        track_failures(args.git_dir.parent / "checkpoint-state.json", error)
+    if args.notify:
+        track_failures(STATE, error)
     return 1 if error else 0
 
 
@@ -347,8 +398,8 @@ def main():
     commands = parser.add_subparsers(dest="command", metavar="command")
 
     paths = argparse.ArgumentParser(add_help=False)
-    paths.add_argument("--work-tree", type=Path, required=True,
-                       help="the folder to checkpoint")
+    paths.add_argument("--work-tree", type=Path,
+                       help=f"the folder to checkpoint (default: the one recorded in {CONFIG})")
     paths.add_argument("--git-dir", type=Path,
                        help="its separate Git directory (default: where the working tree's .git file points)")
 
@@ -364,15 +415,15 @@ def main():
 
     install_parser = commands.add_parser(
         "install", parents=[paths], help="install and start the hourly LaunchAgent",
-        description=f"Write {PLIST} and start it with launchctl bootstrap. It runs immediately, "
-                    "then hourly and at each login.")
+        description=f"Record the working tree in {CONFIG}, write {PLIST} and start it with "
+                    "launchctl bootstrap. It runs immediately, then hourly and at each login.")
     install_parser.add_argument("--show", action="store_true",
-                                help="print the LaunchAgent plist without installing anything")
+                                help="print the config and plist without writing or installing anything")
 
     commands.add_parser(
         "uninstall", help="stop the LaunchAgent and remove its plist",
         description="Stop the job with launchctl bootout and delete its plist. "
-                    "Git history, the log and the notification state are kept.")
+                    "The config, Git history, log and notification state are kept.")
 
     commands.add_parser(
         "status", help="show whether the LaunchAgent is installed and working",
@@ -386,7 +437,8 @@ def main():
     if args.command in ("uninstall", "status"):
         handler = uninstall if args.command == "uninstall" else show_status
     else:
-        args.work_tree = args.work_tree.expanduser().resolve()
+        if args.work_tree is not None:
+            args.work_tree = args.work_tree.expanduser().resolve()
         if args.git_dir is not None:
             args.git_dir = args.git_dir.expanduser().resolve()
         # Under launchd, PATH is /usr/bin:/bin:/usr/sbin:/sbin, so this finds Apple's Git.

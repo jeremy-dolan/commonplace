@@ -32,6 +32,11 @@ class CheckpointTests(unittest.TestCase):
         self.write("keep.md", "keep")
         self.git("add", "-A")
         self.git("commit", "-m", "initial")
+        # Every run of the script gets a temporary HOME, so ~/.commonplace (config,
+        # lock, log, state) and ~/Library/LaunchAgents are never the real ones.
+        self.home = root / "home"
+        self.home.mkdir()
+        self.tool_dir = self.home / ".commonplace"
 
     def git(self, *args):
         return subprocess.check_output(["git", "-C", str(self.work), *args], stderr=subprocess.STDOUT).decode().strip()
@@ -39,11 +44,18 @@ class CheckpointTests(unittest.TestCase):
     def write(self, path, content):
         (self.work / path).write_text(content)
 
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
+                              env={**os.environ, "HOME": str(self.home)})
+
     def run_checkpoint(self, *args, ok=True):
-        result = subprocess.run([sys.executable, str(SCRIPT), "checkpoint", "--work-tree", str(self.work),
-                                 "--git-dir", str(self.repo), *args], capture_output=True, text=True)
+        result = self.cli("checkpoint", "--work-tree", str(self.work), "--git-dir", str(self.repo), *args)
         self.assertEqual(result.returncode, 0 if ok else 1, result.stdout + result.stderr)
         return result.stdout + result.stderr
+
+    def write_config(self, git_dir=None):
+        self.tool_dir.mkdir(exist_ok=True)
+        (self.tool_dir / "config").write_text(commonplace.config_text(self.work, git_dir or self.repo))
 
     def test_clean_no_commit(self):
         head = self.git("rev-parse", "HEAD")
@@ -92,8 +104,7 @@ class CheckpointTests(unittest.TestCase):
 
     def test_git_dir_found_from_work_tree(self):
         self.write("new.md", "new")
-        result = subprocess.run([sys.executable, str(SCRIPT), "checkpoint", "--work-tree", str(self.work)],
-                                capture_output=True, text=True)
+        result = self.cli("checkpoint", "--work-tree", str(self.work))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1 added", result.stdout)
 
@@ -101,47 +112,70 @@ class CheckpointTests(unittest.TestCase):
         plain = Path(self.temp.name) / "plain"
         plain.mkdir()
         subprocess.check_call(["git", "init", "-q", str(plain)])
-        result = subprocess.run([sys.executable, str(SCRIPT), "checkpoint", "--work-tree", str(plain)],
-                                capture_output=True, text=True)
+        result = self.cli("checkpoint", "--work-tree", str(plain))
         self.assertEqual(result.returncode, 1)
         self.assertIn("inside the working tree", result.stderr)
-        self.assertFalse((plain / "checkpoint.lock").exists())
+
+    def test_checkpoint_uses_config(self):
+        self.write_config()
+        self.write("new.md", "new")
+        result = self.cli("checkpoint")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("1 added", result.stdout)
+
+    def test_no_config_and_no_work_tree_refused(self):
+        result = self.cli("checkpoint")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no working tree configured", result.stderr)
+
+    def test_config_with_wrong_git_dir_refused(self):
+        other = self.repo.parent / "other.git"
+        other.mkdir()
+        self.write_config(git_dir=other)
+        result = self.cli("checkpoint")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("does not match", result.stderr)
+
+    def test_paths_with_percent_and_spaces_round_trip(self):
+        # configparser's default interpolation would choke on "%".
+        odd = Path(self.temp.name) / "100% notes"
+        self.work.rename(odd)
+        self.work = odd
+        self.git("rev-parse")  # still a working tree after the move
+        self.write_config()
+        self.write("new.md", "new")
+        result = self.cli("checkpoint")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("1 added", result.stdout)
 
     def test_no_command_shows_help(self):
-        result = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
+        result = self.cli()
         self.assertEqual(result.returncode, 2)
         self.assertIn("install", result.stdout)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     @unittest.skipUnless(sys.platform == "darwin", "LaunchAgents are macOS-only")
-    def test_install_show_prints_plist_without_installing(self):
-        home = Path(self.temp.name) / "home"
-        home.mkdir()
-        result = subprocess.run([sys.executable, str(SCRIPT), "install", "--show", "--work-tree", str(self.work)],
-                                capture_output=True, env={**os.environ, "HOME": str(home)})
+    def test_install_show_writes_nothing(self):
+        result = self.cli("install", "--show", "--work-tree", str(self.work))
         self.assertEqual(result.returncode, 0, result.stderr)
-        config = plistlib.loads(result.stdout)
-        arguments = config["ProgramArguments"]
-        self.assertEqual(arguments[2], "checkpoint")
-        self.assertIn("--notify", arguments)
-        self.assertEqual(arguments[arguments.index("--git-dir") + 1], str(self.repo.resolve()))
-        self.assertEqual(config["StartInterval"], 3600)
+        config_part, plist_part = result.stdout.split("<?xml", 1)
+        self.assertIn(f"work-tree = {self.work.resolve()}", config_part)
+        self.assertIn(f"git-dir = {self.repo.resolve()}", config_part)
+        plist = plistlib.loads(("<?xml" + plist_part).encode())
+        self.assertEqual(plist["ProgramArguments"][2:], ["checkpoint", "--notify"])
+        self.assertEqual(plist["StartInterval"], 3600)
+        self.assertEqual(plist["StandardOutPath"], str(self.tool_dir / "checkpoint.log"))
+        self.assertFalse(self.tool_dir.exists())
         # Apple's Python writes a bytecode cache under ~/Library/Caches, so check
         # only that no LaunchAgent was written.
-        self.assertFalse((home / "Library/LaunchAgents").exists())
+        self.assertFalse((self.home / "Library/LaunchAgents").exists())
 
-    @unittest.skipUnless(sys.platform == "darwin", "LaunchAgents are macOS-only")
-    def test_status_reads_installed_plist(self):
-        home = Path(self.temp.name) / "home"
-        agents = home / "Library/LaunchAgents"
-        agents.mkdir(parents=True)
-        env = {**os.environ, "HOME": str(home)}
-        plist = subprocess.run([sys.executable, str(SCRIPT), "install", "--show", "--work-tree", str(self.work)],
-                               capture_output=True, env=env, check=True).stdout
-        (agents / f"{commonplace.LABEL}.plist").write_bytes(plist)
-        (self.repo.parent / "checkpoint-state.json").write_text('{"failing": true, "since": 0}')
-        result = subprocess.run([sys.executable, str(SCRIPT), "status"], capture_output=True, text=True, env=env)
+    def test_status_reads_config(self):
+        self.write_config()
+        (self.tool_dir / "checkpoint-state.json").write_text('{"failing": true, "since": 0}')
+        result = self.cli("status")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Work tree:    {self.work.resolve()}", result.stdout)
         self.assertIn(f"Git dir:      {self.repo.resolve()}", result.stdout)
         self.assertIn(": initial", result.stdout)
         self.assertIn("failing since", result.stdout)
@@ -149,7 +183,8 @@ class CheckpointTests(unittest.TestCase):
 
     def test_lock(self):
         self.write("new.md", "new")
-        with (self.repo.parent / "checkpoint.lock").open("a") as lock:
+        self.tool_dir.mkdir()
+        with (self.tool_dir / "checkpoint.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertIn("skipped", self.run_checkpoint("--dry-run"))
         self.assertIn("1 added", self.run_checkpoint())

@@ -14,9 +14,12 @@ your `PATH` (here `~/.local/bin`) as `commonplace`:
 ln -s ~/code/commonplace/commonplace.py ~/.local/bin/commonplace
 ```
 
-The link runs the script with the first `python3` on your `PATH`. Every
-command takes `--work-tree`, the folder to checkpoint. The examples below assume
-you have set a shell variable to it, e.g.:
+The link runs the script with the first `python3` on your `PATH`.
+
+`commonplace install --work-tree DIR` records the folder to checkpoint in
+`~/.commonplace/config`, and every command reads it from there afterwards.
+Until then, pass `--work-tree` explicitly. The examples below assume you have
+set a shell variable to it, e.g.:
 
 ```sh
 wt=~/Cloud/'Google Drive'/Commonplace
@@ -29,10 +32,11 @@ in the working tree, and refuses an ordinary repository whose `.git` folder is
 inside the working tree. Pass `--git-dir` to name the Git directory explicitly;
 the script then refuses to run if the `.git` file points anywhere else.
 
-The lock, log and notification state live next to the Git directory. For a Git
-directory at `~/.commonplace/repo.git`, they are
-`~/.commonplace/checkpoint.lock`, `checkpoint.log` and `checkpoint-state.json`.
-The script uses the `git` found on `PATH`; under launchd that is `/usr/bin/git`.
+Everything the tool owns lives in `~/.commonplace/`: `config`,
+`checkpoint.lock`, `checkpoint.log` and `checkpoint-state.json`. The Git
+directory can live anywhere outside the working tree; `~/.commonplace/repo.git`
+is a natural place for it. The script uses the `git` found on `PATH`; under
+launchd that is `/usr/bin/git`.
 
 Before enabling automation, edit `~/.commonplace/repo.git/info/exclude` to add
 local-only ignore patterns. Suggested starting point (adjust to your needs):
@@ -54,32 +58,37 @@ commonplace checkpoint --work-tree "$wt" --dry-run
 commonplace checkpoint --work-tree "$wt"
 ```
 
+Once a working tree is recorded, `commonplace checkpoint --dry-run` is enough.
 A dry run lists changes but does not stage or commit them. It still checks
 repository identity, the lock, and deletion safeguards. Clean scheduled runs
 produce no log output. Running the script with no command only shows help.
 
 ## Install the LaunchAgent
 
-Preview the plist first if you like; `--show` changes nothing:
+Preview what it will write first if you like; `--show` changes nothing:
 
 ```sh
 commonplace install --work-tree "$wt" --show
 commonplace install --work-tree "$wt"
 ```
 
-`install` writes
-`~/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist` and starts
-it with `launchctl bootstrap`, so the first checkpoint runs immediately. After
-that it runs hourly and at each login. It prints what it installed, refuses if
-the job is already installed, and removes the plist again if launchd won't start
-it.
+`install` records the working tree and its Git directory in
+`~/.commonplace/config`, writes
+`~/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist`, and
+starts it with `launchctl bootstrap`, so the first checkpoint runs immediately.
+After that it runs hourly and at each login. It prints what it installed,
+refuses if the job is already installed, and removes the plist again if launchd
+won't start it. Without `--work-tree`, it uses the working tree already in the
+config.
 
-The plist contains absolute paths to Python, this script, the working tree, and
-the Git directory found at install time. The script path is the real file, not
-the link. The Python is the one that ran `install`, which through the link is
-the first `python3` on your `PATH` (e.g. Homebrew's). For the job to use a
-different Python, such as Apple's, which Homebrew upgrades don't affect, run
-`install` with it directly:
+The plist contains only absolute paths to Python and this script; the job reads
+the working tree and Git directory from the config on every run. Each run also
+checks that the working tree's `.git` file still points to the recorded Git
+directory. To checkpoint a different folder, edit the config; the next run uses
+it. The script path in the plist is the real file, not the link. The Python is
+the one that ran `install`, which through the link is the first `python3` on
+your `PATH` (e.g. Homebrew's). For the job to use a different Python, such as
+Apple's, which Homebrew upgrades don't affect, run `install` with it directly:
 
 ```sh
 /usr/bin/python3 ~/code/commonplace/commonplace.py install --work-tree "$wt"
@@ -95,7 +104,7 @@ commonplace status
 ```
 
 `status` shows whether the job is installed and loaded, its last exit code, the
-working tree and Git directory it uses, the last checkpoint commit, whether
+configured working tree and Git directory, the last checkpoint commit, whether
 scheduled runs are currently failing, and the last line of the log.
 
 For more detail, or to trigger a run now:
@@ -113,8 +122,9 @@ commonplace uninstall
 ```
 
 `uninstall` stops the job with `launchctl bootout` and deletes the plist. It
-leaves the Git history, the log and the notification state in place. To change
-the job's configuration, run `uninstall`, then `install` with the new options.
+leaves the config, Git history, log and notification state in place, so a later
+`commonplace install` needs no options. To change which Python the job uses, or
+after moving this project, run `uninstall`, then `install` again.
 If macOS denies the job access to the synced folder, inspect the log and resolve
 the relevant filesystem permission; no blanket permissions are automatically
 granted.
@@ -166,7 +176,7 @@ initial snapshot without deleting working files (review first).
 If a large deletion is intentional, manually run:
 
 ```sh
-commonplace checkpoint --work-tree "$wt" --allow-large-deletions
+commonplace checkpoint --allow-large-deletions
 ```
 
 The override applies only to that invocation. If an earlier failure has left
