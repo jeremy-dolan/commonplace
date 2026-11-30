@@ -149,11 +149,11 @@ Pending changes: 2 modified
 Repository size: 2.4 MiB
 
 Recent commits:
-  * 3f9c2a1 Checkpoint: 0 added, 1 modified, 0 deleted (14 minutes ago)
-  * 8b07d4e Checkpoint: 2 added, 3 modified, 0 deleted (2 hours ago)
-  * c41e6b9 Checkpoint: 0 added, 1 modified, 1 deleted (5 hours ago)
-  * 07a2f5d Checkpoint: 1 added, 0 modified, 0 deleted (22 hours ago)
-  * e95b318 Checkpoint: 0 added, 4 modified, 0 deleted (2 days ago)
+  * 3f9c2a1 Film Log.md (+3 -1) (14 minutes ago)
+  * 8b07d4e Change 5 files (+2 ~3 -0) (2 hours ago)
+  * c41e6b9 Reading.md (+12), -Draft.md (-40) (5 hours ago)
+  * 07a2f5d +Kevin MacLeod.md (+18) (22 hours ago)
+  * e95b318 Change 4 files (+0 ~4 -0) (2 days ago)
 ```
 
 The last check is the most recent checkpoint run, scheduled or manual (dry runs
@@ -237,6 +237,11 @@ osascript -e 'display notification "test" with title "Commonplace checkpoint"'
 
 - Uses the existing Git repository; no second working copy.
 - Commits added, modified and deleted paths using the local Git identity.
+  When three or fewer files changed, the subject lists them with their
+  inserted and deleted lines, marking new files `+` and removed ones `-`
+  (`+Film Log.md (+120), Kevin MacLeod.md (+2 -4), -Draft.md (-4)`);
+  otherwise it counts files added, modified and deleted
+  (`Change 12 files (+3 ~8 -1)`).
 - No commits when there are no changes. No pushes or history pruning.
 - Refuses to run against the wrong repository, detached HEAD, interrupted Git
   operations, or an index with pre-existing staged or unmerged changes.

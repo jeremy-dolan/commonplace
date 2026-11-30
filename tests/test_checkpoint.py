@@ -73,7 +73,7 @@ class CheckpointTests(unittest.TestCase):
         self.write("line\nbreak.md", "new")
         self.write("manual.pdf", "ignore")
         (self.work / "keep.md").unlink()
-        self.assertIn("2 added, 1 modified, 1 deleted", self.run_checkpoint())
+        self.assertIn("Change 4 files (+2 ~1 -1)", self.run_checkpoint())
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertNotIn("manual.pdf", self.git("ls-files"))
         self.assertEqual((self.work / "README.md").read_text(), "changed")
@@ -103,7 +103,7 @@ class CheckpointTests(unittest.TestCase):
             p.unlink()
         self.assertIn("large deletion", self.run_checkpoint(ok=False))
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
-        self.assertIn("2 deleted", self.run_checkpoint("--allow-large-deletions"))
+        self.assertIn("-README.md (-1), -keep.md (-1)", self.run_checkpoint("--allow-large-deletions"))
         self.assertEqual(self.git("ls-files"), "")
 
     def test_wrong_repo_refused(self):
@@ -115,7 +115,7 @@ class CheckpointTests(unittest.TestCase):
         self.write("new.md", "new")
         result = self.cli("checkpoint", "--work-tree", str(self.work))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("1 added", result.stdout)
+        self.assertIn("+new.md (+1)", result.stdout)
 
     def test_commits_unsigned_even_if_signing_configured(self):
         # A signing program that always fails: any attempt to sign breaks the commit.
@@ -124,7 +124,26 @@ class CheckpointTests(unittest.TestCase):
         self.write("new.md", "new")
         self.run_checkpoint()
         self.assertEqual(self.git("log", "-1", "--format=%G?"), "N")
-        self.assertIn("Checkpoint:", self.git("log", "-1", "--format=%s"))
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "+new.md (+1)")
+
+    def test_subject_has_line_counts(self):
+        self.write("README.md", "one\ntwo\nthree\n")
+        (self.work / "sub").mkdir()
+        self.write("sub/new.md", "new\n")
+        (self.work / "keep.md").unlink()
+        self.run_checkpoint()
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "README.md (+3 -1), -keep.md (-1), +new.md (+1)")
+
+    def test_commit_message(self):
+        message = commonplace.commit_message
+        staged = [("A ", "Film Log.md"), ("M ", "People/Kevin Macleod.md"), ("D ", "a/Draft.md")]
+        lines = {"Film Log.md": (120, 0), "People/Kevin Macleod.md": (2, 4), "a/Draft.md": (0, 4)}
+        self.assertEqual(message(staged, lines), "+Film Log.md (+120), Kevin Macleod.md (+2 -4), -Draft.md (-4)")
+        self.assertEqual(message([("A ", "empty.md"), ("A ", "pic.png"), ("T ", "line\nbreak.md")],
+                                 {"empty.md": (0, 0), "pic.png": None}),
+                         "+empty.md, +pic.png (binary), line break.md")
+        many = [("A ", "a.md"), ("M ", "b.md"), ("M ", "c.md"), ("D ", "d.md")]
+        self.assertEqual(message(many, {}), "Change 4 files (+1 ~2 -1)")
 
     def test_ordinary_repository(self):
         plain = Path(self.temp.name) / "plain"
@@ -135,7 +154,7 @@ class CheckpointTests(unittest.TestCase):
         (plain / "note.md").write_text("note")
         result = self.cli("checkpoint", "--work-tree", str(plain))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("1 added", result.stdout)
+        self.assertIn("+note.md (+1)", result.stdout)
         tracked = subprocess.check_output(["git", "-C", str(plain), "ls-files"], text=True)
         self.assertEqual(tracked, "note.md\n")
 
@@ -144,7 +163,7 @@ class CheckpointTests(unittest.TestCase):
         self.write("new.md", "new")
         result = self.cli("checkpoint")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("1 added", result.stdout)
+        self.assertIn("+new.md (+1)", result.stdout)
 
     def test_no_config_and_no_work_tree_refused(self):
         result = self.cli("checkpoint")
@@ -169,7 +188,7 @@ class CheckpointTests(unittest.TestCase):
         self.write("new.md", "new")
         result = self.cli("checkpoint")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("1 added", result.stdout)
+        self.assertIn("+new.md (+1)", result.stdout)
 
     def test_no_command_shows_status(self):
         self.write_config()
@@ -274,7 +293,7 @@ class CheckpointTests(unittest.TestCase):
         with (self.tool_dir / "checkpoint.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertIn("skipped", self.run_checkpoint("--dry-run"))
-        self.assertIn("1 added", self.run_checkpoint())
+        self.assertIn("+new.md (+1)", self.run_checkpoint())
 
     def test_detached_head(self):
         self.git("checkout", "--detach")
@@ -284,7 +303,7 @@ class CheckpointTests(unittest.TestCase):
         # Remove the current branch ref, then empty the index: simulate fresh init.
         self.git("update-ref", "-d", "refs/heads/main")
         self.git("read-tree", "--empty")
-        self.assertIn("2 added", self.run_checkpoint())
+        self.assertIn("+README.md (+1), +keep.md (+1)", self.run_checkpoint())
         self.assertEqual(self.git("rev-list", "--count", "HEAD"), "1")
 
 

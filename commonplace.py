@@ -33,6 +33,7 @@ GIT_TIMEOUT = 45
 SLOW_GIT_TIMEOUT = 10 * 60
 SLOW_GIT_COMMANDS = ("status", "add", "commit")
 GIT_STOP_GRACE = 10  # seconds Git gets to exit after SIGTERM before SIGKILL
+SUBJECT_MAX_FILES = 3  # commit subjects name the files when this few changed
 
 
 class CheckpointError(Exception):
@@ -178,6 +179,39 @@ def check_deletions(args, deleted, tracked):
         log("WARNING: " + message + " (explicit override)", error=True)
 
 
+def line_counts(args):
+    """Map each staged path to (insertions, deletions), or None for binary files."""
+    raw = output(args, "diff", "--cached", "--numstat", "-z", "--no-renames")
+    counts = {}
+    for entry in raw.split(b"\0"):
+        if entry:
+            inserted, deleted, path = entry.split(b"\t", 2)
+            counts[os.fsdecode(path)] = None if inserted == b"-" else (int(inserted), int(deleted))
+    return counts
+
+
+def commit_message(staged, lines):
+    """Describe each file with its line counts when few changed, else count them.
+
+    New files are marked +name and removed ones -name, with --stat-like
+    insertions and deletions after each, e.g. "+Log.md (+12), Notes.md (+2 -4)".
+    """
+    if len(staged) > SUBJECT_MAX_FILES:
+        added = sum(xy[0] == "A" for xy, _ in staged)
+        deleted = sum(xy[0] == "D" for xy, _ in staged)
+        return f"Change {len(staged)} files (+{added} ~{len(staged) - added - deleted} -{deleted})"
+    parts = []
+    for xy, path in staged:
+        name = {"A": "+", "D": "-"}.get(xy[0], "") + path.rsplit("/", 1)[-1].replace("\n", " ")
+        counts = lines.get(path, (0, 0))
+        if counts is None:
+            name += " (binary)"
+        elif any(counts):
+            name += " (" + " ".join(f"{sign}{n}" for sign, n in zip("+-", counts) if n) + ")"
+        parts.append(name)
+    return ", ".join(parts)
+
+
 def checkpoint(args):
     """Commit any changes; return a summary of what happened (None for a dry run)."""
     verify_repo(args)
@@ -207,7 +241,7 @@ def checkpoint(args):
         deleted = sum(xy[0] == "D" for xy, _ in staged)
         modified = len(staged) - added - deleted
         check_deletions(args, deleted, tracked)
-        message = f"Checkpoint: {added} added, {modified} modified, {deleted} deleted"
+        message = commit_message(staged, line_counts(args) if len(staged) <= SUBJECT_MAX_FILES else {})
         # No interactive signing or hooks in an unattended checkpoint.
         git(args, "commit", "--no-gpg-sign", "-m", message)
         revision = os.fsdecode(output(args, "rev-parse", "--short", "HEAD")).strip()
