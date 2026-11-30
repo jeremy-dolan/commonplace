@@ -16,7 +16,8 @@ The working tree must already be initialized with `git init --separate-git-dir`
 and the Git identity must be configured. The script verifies both paths; it does
 not initialize a repository. If your actual working tree path differs, pass
 `--work-tree '/absolute/path/to/Commonplace'` to the commands below, including
-when generating the LaunchAgent. `--git-dir` and `--git` are also configurable.
+when generating the LaunchAgent. `--git-dir` is also configurable. The script
+uses the `git` found on `PATH`; under launchd that is `/usr/bin/git`.
 
 Before enabling automation, edit `~/.commonplace/repo.git/info/exclude` to add
 local-only ignore patterns. Suggested starting point (adjust to your needs):
@@ -55,13 +56,13 @@ plutil -lint "$plist"
 launchctl bootstrap "gui/$(id -u)" "$plist"
 ```
 
-The generated plist contains absolute paths to Python, Git, this script, the
-working tree, and the Git directory. It runs hourly (`StartInterval=3600`),
-with `RunAtLoad=true` and `ProcessType=Background`. Do not move the script or remove the Python
-installation while it is loaded. The generator refuses to overwrite an existing
-plist. It doesn't start the job itself, but launchd loads every plist in
-`~/Library/LaunchAgents` at login, so writing it installs the job from your
-next login onward. `launchctl bootstrap` starts it immediately.
+The generated plist contains absolute paths to Python, this script, the working
+tree, and the Git directory. It runs hourly (`StartInterval=3600`), with
+`RunAtLoad=true` and `ProcessType=Background`. Do not move the script or remove
+the Python installation while it is loaded. The generator refuses to overwrite
+an existing plist. It doesn't start the job itself, but launchd loads every
+plist in `~/Library/LaunchAgents` at login, so writing it installs the job from
+your next login onward. `launchctl bootstrap` starts it immediately.
 
 Inspect or trigger the job:
 

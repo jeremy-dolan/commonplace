@@ -124,8 +124,7 @@ def write_launch_agent(args):
     config = {
         "Label": LABEL,
         "ProgramArguments": [sys.executable, str(Path(__file__).resolve()),
-                             "--work-tree", str(args.work_tree), "--git-dir", str(args.git_dir),
-                             "--git", args.git],
+                             "--work-tree", str(args.work_tree), "--git-dir", str(args.git_dir)],
         "StartInterval": 3600,  # hourly
         "RunAtLoad": True,
         "ProcessType": "Background",
@@ -144,7 +143,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-tree", type=Path, default=Path.home() / "Cloud/Google Drive/Commonplace")
     parser.add_argument("--git-dir", type=Path, default=Path.home() / ".commonplace/repo.git")
-    parser.add_argument("--git", default=shutil.which("git"))
     parser.add_argument("--dry-run", action="store_true", help="show changes without staging or committing")
     parser.add_argument("--allow-large-deletions", action="store_true", help="manual override for intentional bulk deletions")
     parser.add_argument("--write-launch-agent", action="store_true", help="write the LaunchAgent plist to ~/Library/LaunchAgents. It runs from "
@@ -152,9 +150,10 @@ def main():
     args = parser.parse_args()
     args.work_tree = args.work_tree.expanduser().resolve()
     args.git_dir = args.git_dir.expanduser().resolve()
+    # Under launchd, PATH is /usr/bin:/bin:/usr/sbin:/sbin, so this finds Apple's Git.
+    args.git = shutil.which("git")
     if not args.git:
         parser.error("git executable not found")
-    args.git = str(Path(args.git).expanduser().absolute())
     if args.write_launch_agent and (args.dry_run or args.allow_large_deletions):
         parser.error("--write-launch-agent cannot be combined with checkpoint flags")
     try:
