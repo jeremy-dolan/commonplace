@@ -126,7 +126,7 @@ def write_launch_agent(args):
         "ProgramArguments": [sys.executable, str(Path(__file__).resolve()),
                              "--work-tree", str(args.work_tree), "--git-dir", str(args.git_dir),
                              "--git", args.git],
-        "StartInterval": 60,
+        "StartInterval": 3600,  # hourly
         "RunAtLoad": True,
         "ProcessType": "Background",
         "StandardOutPath": log_path,
