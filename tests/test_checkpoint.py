@@ -117,6 +117,15 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1 added", result.stdout)
 
+    def test_commits_unsigned_even_if_signing_configured(self):
+        # A signing program that always fails: any attempt to sign breaks the commit.
+        self.git("config", "commit.gpgSign", "true")
+        self.git("config", "gpg.program", "false")
+        self.write("new.md", "new")
+        self.run_checkpoint()
+        self.assertEqual(self.git("log", "-1", "--format=%G?"), "N")
+        self.assertIn("Checkpoint:", self.git("log", "-1", "--format=%s"))
+
     def test_ordinary_repository(self):
         plain = Path(self.temp.name) / "plain"
         plain.mkdir()
@@ -166,7 +175,7 @@ class CheckpointTests(unittest.TestCase):
         self.write_config()
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"Work tree:    {self.work.resolve()}", result.stdout)
+        self.assertIn(f"Working tree:    {self.work.resolve()}", result.stdout)
         self.assertIn("--help' for commands", result.stdout)
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertNotIn("for commands", self.cli("status").stdout)
@@ -189,14 +198,57 @@ class CheckpointTests(unittest.TestCase):
 
     def test_status_reads_config(self):
         self.write_config()
-        (self.tool_dir / "checkpoint-state.json").write_text('{"failing": true, "since": 0}')
         result = self.cli("status")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"Work tree:    {self.work.resolve()}", result.stdout)
-        self.assertIn(f"Git dir:      {self.repo.resolve()}", result.stdout)
-        self.assertIn(": initial", result.stdout)
-        self.assertIn("failing since", result.stdout)
-        self.assertIn("(no log yet)", result.stdout)
+        self.assertIn(f"Working tree:    {self.work.resolve()}", result.stdout)
+        self.assertIn(f"Git directory:   {self.repo.resolve()}", result.stdout)
+        self.assertIn("Last check:      none recorded yet", result.stdout)
+        self.assertIn("Pending changes: none", result.stdout)
+        self.assertIn("Repository size: ", result.stdout)
+        self.assertIn("Recent commits:\n  * ", result.stdout)
+        self.assertIn(" initial (", result.stdout)
+        self.assertNotIn("\x1b[", result.stdout)  # no colour when not a terminal
+
+    def test_status_shows_last_check_and_pending_changes(self):
+        self.write_config()
+        self.write("new.md", "new")
+        self.assertEqual(self.cli("checkpoint").returncode, 0)
+        result = self.cli("status")
+        self.assertRegex(result.stdout, r"Last check: +just now, committed [0-9a-f]+ \(1 added, 0 modified, 0 deleted\)")
+        self.write("README.md", "changed")
+        self.write("other.md", "new")
+        (self.work / "keep.md").unlink()
+        self.assertIn("Pending changes: 1 added, 1 modified, 1 deleted", self.cli("status").stdout)
+
+    def test_status_shows_failure(self):
+        self.write_config()
+        self.git("checkout", "-q", "--detach")
+        self.assertEqual(self.cli("checkpoint").returncode, 1)
+        result = self.cli("status")
+        self.assertIn("Last check:      just now, failed\n", result.stdout)
+        self.assertIn("HEAD is detached", result.stdout)
+        self.assertIn("Log:", result.stdout)
+
+    def test_dry_run_not_recorded(self):
+        self.run_checkpoint("--dry-run")
+        self.assertFalse((self.tool_dir / "last-check.json").exists())
+
+    def test_record_check_tracks_failing_since(self):
+        path = Path(self.temp.name) / "last-check.json"
+        commonplace.record_check(path, RuntimeError("boom"), None, now=100)
+        commonplace.record_check(path, RuntimeError("again"), None, now=200)
+        record = json.loads(path.read_text())
+        self.assertEqual((record["ok"], record["result"], record["failing_since"]), (False, "again", 100))
+        commonplace.record_check(path, None, "no changes", now=300)
+        self.assertEqual(json.loads(path.read_text()), {"time": 300, "ok": True, "result": "no changes"})
+
+    def test_ago_and_sizes(self):
+        self.assertEqual(commonplace.ago(0), "just now")
+        self.assertEqual(commonplace.ago(1), "1 second ago")
+        self.assertEqual(commonplace.ago(14 * 60 + 5), "14 minutes ago")
+        self.assertEqual(commonplace.ago(2 * 86400), "2 days ago")
+        self.assertEqual(commonplace.human_size(208), "208 KiB")
+        self.assertEqual(commonplace.human_size(2458), "2.4 MiB")
 
     def test_worktree_prints_configured_path(self):
         self.write_config()

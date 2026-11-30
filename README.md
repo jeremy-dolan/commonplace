@@ -140,9 +140,26 @@ Check on it:
 commonplace status
 ```
 
-`status` shows whether the job is installed and loaded, its last exit code, the
-configured working tree and Git directory, the last checkpoint commit, whether
-scheduled runs are currently failing, and the last line of the log.
+```text
+Working tree:    ~/Cloud/Google Drive/Commonplace
+Git directory:   ~/.commonplace/repo.git
+LaunchAgent:     loaded; runs hourly and at login
+Last check:      22 seconds ago, no changes
+Pending changes: 2 modified
+Repository size: 2.4 MiB
+
+Recent commits:
+  * 3f9c2a1 Checkpoint: 0 added, 1 modified, 0 deleted (14 minutes ago)
+  * 8b07d4e Checkpoint: 2 added, 3 modified, 0 deleted (2 hours ago)
+  * c41e6b9 Checkpoint: 0 added, 1 modified, 1 deleted (5 hours ago)
+  * 07a2f5d Checkpoint: 1 added, 0 modified, 0 deleted (22 hours ago)
+  * e95b318 Checkpoint: 0 added, 4 modified, 0 deleted (2 days ago)
+```
+
+The last check is the most recent checkpoint run, scheduled or manual (dry runs
+don't count). If it failed, status shows the error, how long checkpoints have
+been failing, and where the log is. Pending changes are what the next
+checkpoint would commit.
 
 Take a checkpoint now, for example before a big reorganization, or preview one:
 
@@ -187,6 +204,7 @@ open "$(commonplace worktree)"      # in Finder
 | `~/.commonplace/config` | Working tree and Git directory, written by `install`; safe to edit |
 | `~/.commonplace/checkpoint.log` | Output of scheduled runs (append-only, not rotated) |
 | `~/.commonplace/checkpoint-state.json` | Failure-notification state |
+| `~/.commonplace/last-check.json` | When the last checkpoint ran and how it went, for `status` |
 | `~/.commonplace/checkpoint.lock` | Prevents overlapping checkpoints |
 | `~/.commonplace/repo.git` | The Git directory, if you create it there as above |
 | `~/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist` | The hourly job, written by `install` |

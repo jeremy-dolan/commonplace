@@ -25,6 +25,7 @@ CONFIG = HOME_DIR / "config"
 LOCK = HOME_DIR / "checkpoint.lock"
 LOG = HOME_DIR / "checkpoint.log"
 STATE = HOME_DIR / "checkpoint-state.json"
+LAST_CHECK = HOME_DIR / "last-check.json"
 REMIND_AFTER = 24 * 60 * 60  # seconds between "still failing" notifications
 # Seconds before a Git command is stopped. status, add and commit may have to read
 # every changed file, which can be slow if a sync service must download it first.
@@ -178,6 +179,7 @@ def check_deletions(args, deleted, tracked):
 
 
 def checkpoint(args):
+    """Commit any changes; return a summary of what happened (None for a dry run)."""
     verify_repo(args)
     rows = status(args)
     if any(xy != "??" and xy[0] != " " for xy, _ in rows):
@@ -185,19 +187,20 @@ def checkpoint(args):
     if not rows:
         if args.dry_run:
             log("No changes")
-        return
+            return None
+        return "no changes"
     tracked = len([p for p in output(args, "ls-files", "-z").split(b"\0") if p])
     check_deletions(args, sum(xy[1] == "D" for xy, _ in rows), tracked)
     if args.dry_run:
         log("Would checkpoint:")
         for xy, path in rows:
             print(f"  {xy} {path!r}")
-        return
+        return None
     try:
         git(args, "add", "-A", "--", ":/")
         staged = [(xy, path) for xy, path in status(args) if xy != "??" and xy[0] != " "]
         if not staged:
-            return  # A change may have disappeared since the initial status.
+            return "no changes"  # A change may have disappeared since the initial status.
         if any(xy in ("DD", "AU", "UD", "UA", "DU", "AA", "UU") for xy, _ in staged):
             raise CheckpointError("unmerged paths appeared during staging")
         added = sum(xy[0] == "A" for xy, _ in staged)
@@ -209,6 +212,7 @@ def checkpoint(args):
         git(args, "commit", "--no-gpg-sign", "-m", message)
         revision = os.fsdecode(output(args, "rev-parse", "--short", "HEAD")).strip()
         log(f"{revision} {message}")
+        return f"committed {revision} ({added} added, {modified} modified, {deleted} deleted)"
     except CheckpointError as exc:
         # Never reset the index blindly: a human may have staged changes meanwhile.
         raise CheckpointError(f"{exc}; staging may have occurred; inspect git status before retrying") from exc
@@ -269,6 +273,33 @@ def track_failures(state_path, error, *, send=notify, now=None):
         tmp.replace(state_path)
     except OSError as exc:
         log(f"WARNING: could not save {state_path}: {exc}", error=True)
+
+
+def read_json(path):
+    """Return the JSON object stored at path, or {} if it is missing or unreadable."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def record_check(path, error, result, *, now=None):
+    """Remember when the last checkpoint ran and how it went, for status."""
+    now = time.time() if now is None else now
+    if error is None:
+        record = {"time": now, "ok": True, "result": result}
+    else:
+        previous = read_json(path)
+        since = previous.get("failing_since", now) if previous.get("ok") is False else now
+        record = {"time": now, "ok": False, "result": str(error), "failing_since": since}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(record) + "\n")
+        tmp.replace(path)
+    except OSError as exc:
+        log(f"WARNING: could not save {path}: {exc}", error=True)
 
 
 PLIST = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
@@ -349,54 +380,108 @@ def uninstall(args):
     print("The config, Git history, log and notification state were left in place")
 
 
+def ago(seconds):
+    seconds = max(0, int(seconds))
+    if seconds == 0:
+        return "just now"
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
+        if seconds >= size:
+            n = seconds // size
+            return f"{n} {unit}{'' if n == 1 else 's'} ago"
+
+
+def tilde(path):
+    """Show a path under the home folder as ~/..."""
+    try:
+        return "~/" + str(Path(path).relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
+def human_size(kib):
+    for unit in ("KiB", "MiB", "GiB"):
+        if kib < 1024 or unit == "GiB":
+            return f"{kib} {unit}" if unit == "KiB" else f"{kib:.1f} {unit}"
+        kib /= 1024
+
+
+def pending_changes(args):
+    rows = status(args)
+    added = sum(xy == "??" or xy[0] == "A" for xy, _ in rows)
+    deleted = sum("D" in xy for xy, _ in rows)
+    counts = {"added": added, "modified": len(rows) - added - deleted, "deleted": deleted}
+    return ", ".join(f"{n} {kind}" for kind, n in counts.items() if n) or "none"
+
+
 def show_status(args):
-    loaded, present = job_loaded(), PLIST.exists()
-    if loaded and present:
-        info = launchctl("print", f"gui/{os.getuid()}/{LABEL}").stdout
-        # Top-level fields of launchctl print are indented by exactly one tab.
-        fields = dict(re.findall(r"^\t(state|runs|last exit code) = (.*)$", info, re.MULTILINE))
-        print(f"LaunchAgent:  installed and loaded; last exit code {fields.get('last exit code', 'unknown')}, "
-              f"{fields.get('runs', '?')} runs since load")
-    elif present:
-        print("LaunchAgent:  plist present but not loaded; launchd will start it at next login")
-    elif loaded:
-        print("LaunchAgent:  loaded but its plist is missing; it will not come back after logout")
-    else:
-        print(f"LaunchAgent:  not installed ({LABEL})")
+    def field(label, value):
+        print(f"{label + ':':<17}{value}")
+
     try:
         config = read_config()
     except CheckpointError as exc:
-        print(f"Config:       {exc}")
         config = None
+        field("Working tree", exc)
     else:
-        print(f"Config:       {CONFIG if config else 'none yet; install --work-tree DIR records one'}")
+        if config is None:
+            field("Working tree", "not configured; record one with commonplace install --work-tree DIR")
     if config:
         work_tree, git_dir = config
-        print(f"Work tree:    {work_tree}")
-        print(f"Git dir:      {git_dir}")
-        git_path = shutil.which("git")
-        if git_path:
-            result = subprocess.run([git_path, "--git-dir", str(git_dir), "log", "-1", "--format=%h %cr: %s"],
-                                    capture_output=True, text=True, timeout=30)
-            print(f"Last commit:  {result.stdout.strip() if result.returncode == 0 else 'none'}")
-    try:
-        state = json.loads(STATE.read_text())
-    except (OSError, ValueError):
-        state = {}
-    if isinstance(state, dict) and state.get("failing") is True:
-        started = datetime.fromtimestamp(state.get("since", 0)).strftime("%b %-d %H:%M")
-        print(f"Failures:     failing since {started}")
+        field("Working tree", tilde(work_tree))
+        field("Git directory", tilde(git_dir))
+
+    loaded, present = job_loaded(), PLIST.exists()
+    if loaded and present:
+        field("LaunchAgent", "loaded; runs hourly and at login")
+    elif present:
+        field("LaunchAgent", "installed but not loaded; launchd will start it at next login")
+    elif loaded:
+        field("LaunchAgent", "loaded but its plist is missing; it will not come back after logout")
     else:
-        print("Failures:     none recorded")
+        field("LaunchAgent", "not installed")
+
+    last = read_json(LAST_CHECK)
+    if "time" not in last:
+        field("Last check", "none recorded yet")
+    elif last.get("ok"):
+        field("Last check", f"{ago(time.time() - last['time'])}, {last.get('result')}")
+    else:
+        since = last.get("failing_since", last["time"])
+        failing = (f" (failing since {datetime.fromtimestamp(since).strftime('%b %-d %H:%M')})"
+                   if since < last["time"] else "")
+        field("Last check", f"{ago(time.time() - last['time'])}, failed{failing}")
+        field("", last.get("result"))
+        field("Log", tilde(LOG))
+
+    git_path = shutil.which("git")
+    if not config or not git_path:
+        if config:
+            field("Pending changes", "unknown; git not found")
+        return
+    repo = argparse.Namespace(git=git_path, work_tree=work_tree, git_dir=git_dir)
     try:
-        lines = LOG.read_text(errors="replace").splitlines()
-        last_line = lines[-1] if lines else "(empty)"
-    except FileNotFoundError:
-        last_line = "(no log yet)"
-    except OSError as exc:
-        last_line = f"(unreadable: {exc})"
-    print(f"Log:          {LOG}")
-    print(f"Last log:     {last_line}")
+        verify_repo(repo)
+        field("Pending changes", pending_changes(repo))
+    except CheckpointError as exc:
+        field("Pending changes", f"unknown; {exc}")
+
+    def git_dir_output(*command):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        result = subprocess.run([git_path, "--git-dir", str(git_dir), *command],
+                                capture_output=True, text=True, env=env, timeout=GIT_TIMEOUT)
+        return result.stdout if result.returncode == 0 else None
+
+    counts = git_dir_output("count-objects", "-v")
+    if counts:
+        sizes = dict(line.split(": ", 1) for line in counts.splitlines() if ": " in line)
+        field("Repository size", human_size(int(sizes.get("size", 0)) + int(sizes.get("size-pack", 0))))
+    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    history = git_dir_output("log", "-n", "5", "--graph", f"--color={'always' if color else 'never'}",
+                             "--format=%C(yellow)%h%C(reset) %s %C(dim)(%cr)%C(reset)")
+    if history:
+        print("\nRecent commits:")
+        for line in history.splitlines():
+            print(f"  {line}")
 
 
 def print_work_tree(args):
@@ -408,7 +493,7 @@ def print_work_tree(args):
 
 
 def run(args):
-    error = None
+    error = result = None
     try:
         resolve_paths(args)
         if not args.git_dir.is_dir():
@@ -421,7 +506,7 @@ def run(args):
                 if args.dry_run:
                     log("Another checkpoint is running; skipped")
                 return 0  # Not a result, so it doesn't change the failure state.
-            checkpoint(args)
+            result = checkpoint(args)
     except (CheckpointError, OSError) as exc:
         log(f"ERROR: {exc}", error=True)
         error = exc
@@ -429,6 +514,8 @@ def run(args):
         log(f"ERROR: unexpected {type(exc).__name__}: {exc}", error=True)
         traceback.print_exc()
         error = exc
+    if not args.dry_run:
+        record_check(LAST_CHECK, error, result)
     if args.notify:
         track_failures(STATE, error)
     return 1 if error else 0
@@ -470,8 +557,9 @@ def main():
 
     commands.add_parser(
         "status", help="show whether the LaunchAgent is installed and working",
-        description="Report the LaunchAgent's state, its paths, the last checkpoint commit, "
-                    "whether scheduled runs are failing, and the last log line.")
+        description="Report the working tree and Git directory, the LaunchAgent's state, "
+                    "the last check and its result, pending changes, the repository's size "
+                    "and the most recent commits.")
 
     commands.add_parser(
         "worktree", help="print the configured working tree",
