@@ -190,6 +190,18 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn("failing since", result.stdout)
         self.assertIn("(no log yet)", result.stdout)
 
+    def test_worktree_prints_configured_path(self):
+        self.write_config()
+        result = self.cli("worktree")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"{self.work.resolve()}\n")
+
+    def test_worktree_without_config_fails(self):
+        result = self.cli("worktree")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("no working tree configured", result.stderr)
+
     def test_lock(self):
         self.write("new.md", "new")
         self.tool_dir.mkdir()

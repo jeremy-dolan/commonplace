@@ -144,6 +144,14 @@ launchctl print "gui/$(id -u)/net.jeremydolan.commonplace.checkpoint"
 tail -f ~/.commonplace/checkpoint.log
 ```
 
+Print the configured working tree, for use in aliases and scripts:
+
+```sh
+commonplace worktree
+alias cdc='cd "$(commonplace worktree)"'
+open "$(commonplace worktree)"      # in Finder
+```
+
 ## Changing or removing the job
 
 - **Checkpoint a different folder:** edit `~/.commonplace/config`. The next run

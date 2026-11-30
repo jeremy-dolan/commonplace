@@ -366,6 +366,14 @@ def show_status(args):
     print(f"Last log:     {last_line}")
 
 
+def print_work_tree(args):
+    config = read_config()
+    if config is None:
+        raise CheckpointError(f"no working tree configured in {CONFIG}; "
+                              "record one with commonplace install --work-tree DIR")
+    print(config[0])
+
+
 def run(args):
     error = None
     try:
@@ -432,6 +440,11 @@ def main():
         description="Report the LaunchAgent's state, its paths, the last checkpoint commit, "
                     "whether scheduled runs are failing, and the last log line.")
 
+    commands.add_parser(
+        "worktree", help="print the configured working tree",
+        description=f"Print the working tree recorded in {CONFIG}, for use in aliases and scripts, "
+                    """e.g. alias cdc='cd "$(commonplace worktree)"'.""")
+
     args = parser.parse_args()
     if args.command is None:
         # A bare command only reads, so it's safe to show status rather than help.
@@ -442,8 +455,8 @@ def main():
             return 1
         print(f"\nRun '{parser.prog} --help' for commands.")
         return 0
-    if args.command in ("uninstall", "status"):
-        handler = uninstall if args.command == "uninstall" else show_status
+    if args.command in ("uninstall", "status", "worktree"):
+        handler = {"uninstall": uninstall, "status": show_status, "worktree": print_work_tree}[args.command]
     else:
         if args.work_tree is not None:
             args.work_tree = args.work_tree.expanduser().resolve()
