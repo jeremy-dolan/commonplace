@@ -22,7 +22,8 @@ commonplace checkpoint -n          # see what would be committed (--dry-run)
 commonplace uninstall
 ```
 
-Running `commonplace` with no command only shows help.
+Running `commonplace` with no command shows the same report as
+`commonplace status`; `commonplace --help` lists the commands.
 
 ## Setup
 

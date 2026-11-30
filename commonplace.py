@@ -434,8 +434,14 @@ def main():
 
     args = parser.parse_args()
     if args.command is None:
-        parser.print_help()
-        return 2
+        # A bare command only reads, so it's safe to show status rather than help.
+        try:
+            show_status(args)
+        except (CheckpointError, OSError, subprocess.TimeoutExpired) as exc:
+            log(f"ERROR: {exc}", error=True)
+            return 1
+        print(f"\nRun '{parser.prog} --help' for commands.")
+        return 0
     if args.command in ("uninstall", "status"):
         handler = uninstall if args.command == "uninstall" else show_status
     else:

@@ -154,11 +154,14 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1 added", result.stdout)
 
-    def test_no_command_shows_help(self):
+    def test_no_command_shows_status(self):
+        self.write_config()
         result = self.cli()
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("install", result.stdout)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Work tree:    {self.work.resolve()}", result.stdout)
+        self.assertIn("--help' for commands", result.stdout)
         self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertNotIn("for commands", self.cli("status").stdout)
 
     @unittest.skipUnless(sys.platform == "darwin", "LaunchAgents are macOS-only")
     def test_install_show_writes_nothing(self):
