@@ -7,7 +7,10 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
+import types
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "commonplace.py"
 _spec = importlib.util.spec_from_file_location("commonplace", SCRIPT)
@@ -202,6 +205,12 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertIn("no working tree configured", result.stderr)
 
+    def test_stale_index_lock_explained(self):
+        (self.repo / "index.lock").touch()
+        output = self.run_checkpoint(ok=False)
+        self.assertIn("stale", output)
+        self.assertIn("delete it", output)
+
     def test_lock(self):
         self.write("new.md", "new")
         self.tool_dir.mkdir()
@@ -275,3 +284,56 @@ class FailureNotificationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GitTimeoutTests(unittest.TestCase):
+    """A Git command that runs too long must be stopped without leaving index.lock."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.lock = root / "index.lock"
+        self.args = types.SimpleNamespace(work_tree=root)
+        for name, value in (("SLOW_GIT_TIMEOUT", 1), ("GIT_TIMEOUT", 1), ("GIT_STOP_GRACE", 1)):
+            patcher = mock.patch.object(commonplace, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.dict(os.environ, {"FAKE_LOCK": str(self.lock)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fake_git(self, ignore_sigterm=False):
+        # Like Git: take the lock, start a helper, work for a long time, and remove
+        # the lock on SIGTERM (or, if ignoring SIGTERM, never exit until killed).
+        if ignore_sigterm:
+            setup, handler = "trap '' TERM", ""  # ignored, and the helper inherits that
+        else:
+            setup, handler = "", """trap 'kill $child; rm -f "$FAKE_LOCK"; exit 143' TERM"""
+        script = Path(self.temp.name) / "git"
+        script.write_text(f"""#!/bin/sh
+{setup}
+touch "$FAKE_LOCK"
+sleep 30 &
+child=$!
+{handler}
+while :; do wait $child; done
+""")
+        script.chmod(0o755)
+        self.args.git = str(script)
+
+    def test_timeout_stops_git_gently_and_lock_is_removed(self):
+        self.fake_git()
+        start = time.monotonic()
+        with self.assertRaisesRegex(commonplace.CheckpointError, "took longer than 1s"):
+            commonplace.git(self.args, "add", "-A")
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertFalse(self.lock.exists())
+
+    def test_git_ignoring_sigterm_is_killed(self):
+        self.fake_git(ignore_sigterm=True)
+        start = time.monotonic()
+        with self.assertRaises(commonplace.CheckpointError):
+            commonplace.git(self.args, "commit", "-m", "x")
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertTrue(self.lock.exists())  # SIGKILL leaves it, hence the clear error above

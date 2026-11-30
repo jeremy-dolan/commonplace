@@ -16,7 +16,7 @@ commonplace install --work-tree ~/Cloud/'Google Drive'/Commonplace
 # Day to day: no options needed.
 commonplace status                  # is it installed and working?
 commonplace checkpoint              # take a checkpoint now
-commonplace checkpoint -n          # see what would be committed (--dry-run)
+commonplace checkpoint -n           # see what would be committed (--dry-run)
 
 # To stop the hourly job (keeps history and config):
 commonplace uninstall
@@ -212,6 +212,10 @@ osascript -e 'display notification "test" with title "Commonplace checkpoint"'
   at least half the tracked paths. This counts paths, not bytes; bulk renames
   can trigger the guard. Small intentional deletions are committed normally.
 - Does not intentionally modify working-tree files. Uses the normal Git index.
+- Stops a Git command that runs too long: 10 minutes for `status`, `add` and
+  `commit`, which may have to read every changed file, and 45 seconds for the
+  rest. It asks Git (and any helpers it started) to exit cleanly first, so Git
+  removes its `index.lock`, and forces it only if that fails.
 - Bypasses Git hooks and commit signing for unattended checkpoints. Commit
   authorship is the configured local Git identity, **not** verified attribution
   of changes to people or agents.
@@ -222,6 +226,11 @@ intended snapshot manually or unstage it with `git restore --staged -- :/` on a
 branch with an existing commit. The script deliberately does not automatically
 reset the index. On an unborn branch, `git rm --cached -r -- .` can unstage the
 initial snapshot without deleting working files (review first).
+
+If `~/.commonplace/repo.git/index.lock` is left behind, for example after a
+crash or a Git command that had to be forced to stop, checkpoints refuse to run
+and say so. If no `git` process is running, the lock is stale: delete it, and
+the next checkpoint continues.
 
 If a large deletion is intentional, manually run:
 

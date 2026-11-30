@@ -10,6 +10,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -25,6 +26,12 @@ LOCK = HOME_DIR / "checkpoint.lock"
 LOG = HOME_DIR / "checkpoint.log"
 STATE = HOME_DIR / "checkpoint-state.json"
 REMIND_AFTER = 24 * 60 * 60  # seconds between "still failing" notifications
+# Seconds before a Git command is stopped. status, add and commit may have to read
+# every changed file, which can be slow if a sync service must download it first.
+GIT_TIMEOUT = 45
+SLOW_GIT_TIMEOUT = 10 * 60
+SLOW_GIT_COMMANDS = ("status", "add", "commit")
+GIT_STOP_GRACE = 10  # seconds Git gets to exit after SIGTERM before SIGKILL
 
 
 class CheckpointError(Exception):
@@ -36,17 +43,44 @@ def log(message, *, error=False):
           file=sys.stderr if error else sys.stdout, flush=True)
 
 
+def stop_git(process):
+    """Stop Git and any helpers it started (its process group), gently first."""
+    # SIGTERM lets Git remove index.lock on the way out; SIGKILL can't be caught
+    # and would leave it behind, so it is only the fallback.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            break  # Everything in the group has already exited.
+        try:
+            process.communicate(timeout=GIT_STOP_GRACE)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    # Still not gone (e.g. stuck in an uninterruptible read); stop waiting for it.
+
+
 def git(args, *command, check=True):
     # Do not inherit overrides that could direct Git at another repository/index.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    timeout = SLOW_GIT_TIMEOUT if command[0] in SLOW_GIT_COMMANDS else GIT_TIMEOUT
+    process = subprocess.Popen(
+        [args.git, "-C", str(args.work_tree), "-c", "core.hooksPath=/dev/null",
+         "--no-optional-locks", *command],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start_new_session=True,  # its own process group, so stop_git can signal its helpers too
+    )
     try:
-        result = subprocess.run(
-            [args.git, "-C", str(args.work_tree), "-c", "core.hooksPath=/dev/null",
-             "--no-optional-locks", *command],
-            env=env, capture_output=True, timeout=45,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise CheckpointError(f"git {command[0]} timed out; inspect the index before retrying") from exc
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stop_git(process)
+        raise CheckpointError(f"git {command[0]} took longer than {timeout}s and was stopped; "
+                              "inspect git status before retrying") from None
+    except BaseException:
+        # In its own session, Git doesn't see the terminal's Ctrl-C; stop it here.
+        stop_git(process)
+        raise
+    result = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
     if check and result.returncode:
         detail = os.fsdecode(result.stderr).strip() or os.fsdecode(result.stdout).strip()
         raise CheckpointError(f"git {command[0]} failed ({result.returncode}): {detail}")
@@ -128,8 +162,12 @@ def verify_repo(args):
         raise CheckpointError("Git repository/working tree does not match configured paths")
     if git(args, "symbolic-ref", "-q", "HEAD", check=False).returncode != 0:
         raise CheckpointError("HEAD is detached; refusing to checkpoint")
+    lock = args.git_dir / "index.lock"
+    if lock.exists():
+        raise CheckpointError(f"{lock} exists. If no git process is running, it is stale (left by a crash "
+                              "or a killed git command): delete it and the next checkpoint will continue")
     for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge",
-                   "rebase-apply", "sequencer", "BISECT_LOG", "index.lock"):
+                   "rebase-apply", "sequencer", "BISECT_LOG"):
         if (args.git_dir / marker).exists():
             raise CheckpointError(f"Git operation in progress ({marker})")
 
