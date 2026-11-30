@@ -74,7 +74,17 @@ The plist contains absolute paths to Python, this script, the working tree, and
 the Git directory found at install time. Do not move the script or remove that
 Python installation while the job is installed.
 
-Inspect or trigger the job:
+Check on it:
+
+```sh
+python3 commonplace-checkpoint.py status
+```
+
+`status` shows whether the job is installed and loaded, its last exit code, the
+working tree and Git directory it uses, the last checkpoint commit, whether
+scheduled runs are currently failing, and the last line of the log.
+
+For more detail, or to trigger a run now:
 
 ```sh
 launchctl print "gui/$(id -u)/net.jeremydolan.commonplace.checkpoint"

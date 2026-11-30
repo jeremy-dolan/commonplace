@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -261,6 +262,58 @@ def uninstall(args):
     print("Git history, the log and the notification state were left in place")
 
 
+def show_status(args):
+    loaded, present = job_loaded(), PLIST.exists()
+    if not loaded and not present:
+        print(f"LaunchAgent:  not installed ({LABEL})")
+        return
+    if loaded and present:
+        info = launchctl("print", f"gui/{os.getuid()}/{LABEL}").stdout
+        # Top-level fields of launchctl print are indented by exactly one tab.
+        fields = dict(re.findall(r"^\t(state|runs|last exit code) = (.*)$", info, re.MULTILINE))
+        print(f"LaunchAgent:  installed and loaded; last exit code {fields.get('last exit code', 'unknown')}, "
+              f"{fields.get('runs', '?')} runs since load")
+    elif present:
+        print("LaunchAgent:  plist present but not loaded; launchd will start it at next login")
+    else:
+        print("LaunchAgent:  loaded but its plist is missing; it will not come back after logout")
+    if not present:
+        return
+    with PLIST.open("rb") as f:
+        arguments = plistlib.load(f).get("ProgramArguments", [])
+    def option(name):
+        return Path(arguments[arguments.index(name) + 1]) if name in arguments[:-1] else None
+    work_tree, git_dir = option("--work-tree"), option("--git-dir")
+    print(f"Work tree:    {work_tree}")
+    print(f"Git dir:      {git_dir}")
+    if git_dir is None:
+        return
+    git_path = shutil.which("git")
+    if git_path:
+        result = subprocess.run([git_path, "--git-dir", str(git_dir), "log", "-1", "--format=%h %cr: %s"],
+                                capture_output=True, text=True, timeout=30)
+        print(f"Last commit:  {result.stdout.strip() if result.returncode == 0 else 'none'}")
+    try:
+        state = json.loads((git_dir.parent / "checkpoint-state.json").read_text())
+    except (OSError, ValueError):
+        state = {}
+    if isinstance(state, dict) and state.get("failing") is True:
+        started = datetime.fromtimestamp(state.get("since", 0)).strftime("%b %-d %H:%M")
+        print(f"Failures:     failing since {started}")
+    else:
+        print("Failures:     none recorded")
+    log_path = git_dir.parent / "checkpoint.log"
+    try:
+        lines = log_path.read_text(errors="replace").splitlines()
+        last_line = lines[-1] if lines else "(empty)"
+    except FileNotFoundError:
+        last_line = "(no log yet)"
+    except OSError as exc:
+        last_line = f"(unreadable: {exc})"
+    print(f"Log:          {log_path}")
+    print(f"Last log:     {last_line}")
+
+
 def run(args):
     error = None
     try:
@@ -320,12 +373,17 @@ def main():
         description="Stop the job with launchctl bootout and delete its plist. "
                     "Git history, the log and the notification state are kept.")
 
+    commands.add_parser(
+        "status", help="show whether the LaunchAgent is installed and working",
+        description="Report the LaunchAgent's state, its paths, the last checkpoint commit, "
+                    "whether scheduled runs are failing, and the last log line.")
+
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
         return 2
-    if args.command == "uninstall":
-        handler = uninstall
+    if args.command in ("uninstall", "status"):
+        handler = uninstall if args.command == "uninstall" else show_status
     else:
         args.work_tree = args.work_tree.expanduser().resolve()
         if args.git_dir is not None:

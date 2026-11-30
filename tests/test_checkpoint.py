@@ -128,6 +128,23 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(config["StartInterval"], 3600)
         self.assertFalse((home / "Library").exists())
 
+    @unittest.skipUnless(sys.platform == "darwin", "LaunchAgents are macOS-only")
+    def test_status_reads_installed_plist(self):
+        home = Path(self.temp.name) / "home"
+        agents = home / "Library/LaunchAgents"
+        agents.mkdir(parents=True)
+        env = {**os.environ, "HOME": str(home)}
+        plist = subprocess.run([sys.executable, str(SCRIPT), "install", "--show", "--work-tree", str(self.work)],
+                               capture_output=True, env=env, check=True).stdout
+        (agents / f"{checkpoint.LABEL}.plist").write_bytes(plist)
+        (self.repo.parent / "checkpoint-state.json").write_text('{"failing": true, "since": 0}')
+        result = subprocess.run([sys.executable, str(SCRIPT), "status"], capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Git dir:      {self.repo.resolve()}", result.stdout)
+        self.assertIn(": initial", result.stdout)
+        self.assertIn("failing since", result.stdout)
+        self.assertIn("(no log yet)", result.stdout)
+
     def test_lock(self):
         self.write("new.md", "new")
         with (self.repo.parent / "checkpoint.lock").open("a") as lock:
