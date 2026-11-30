@@ -126,7 +126,9 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn("--notify", arguments)
         self.assertEqual(arguments[arguments.index("--git-dir") + 1], str(self.repo.resolve()))
         self.assertEqual(config["StartInterval"], 3600)
-        self.assertFalse((home / "Library").exists())
+        # Apple's Python writes a bytecode cache under ~/Library/Caches, so check
+        # only that no LaunchAgent was written.
+        self.assertFalse((home / "Library/LaunchAgents").exists())
 
     @unittest.skipUnless(sys.platform == "darwin", "LaunchAgents are macOS-only")
     def test_status_reads_installed_plist(self):
