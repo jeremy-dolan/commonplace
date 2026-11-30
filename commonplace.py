@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checkpoint a working tree (such as a synced cloud folder) into its separate local Git directory."""
+"""Keep a revision history of a directory as periodic checkpoints in a Git repository stored outside it."""
 
 import argparse
 import configparser

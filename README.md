@@ -1,9 +1,15 @@
 # commonplace
 
-Periodically checkpoint a working tree, such as a folder synced by Google Drive,
-Dropbox or iCloud, into its separate local Git repository. Nothing depends on a
-particular sync service. Python 3.9+ and Git; no third-party dependencies. The
-scheduler is macOS launchd.
+commonplace keeps a revision history of a directory as periodic checkpoints (by
+default, hourly) in a Git repository stored outside the directory. It was
+designed to back up and track changes to my personal knowledge base (a
+collection of Markdown files shared with multiple AI agents via Google Drive),
+but it would work on any sort of directory. Each run checks for changes and, if
+there are any, commits them as a new checkpoint, ensuring that edits can be
+reviewed and bad edits can be reverted.
+
+Python 3.9+ and Git; no third-party dependencies. The scheduler is macOS
+launchd.
 
 ## Quick start
 
