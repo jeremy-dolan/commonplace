@@ -1,0 +1,141 @@
+# commonplace-checkpoint
+
+Periodically checkpoint the live Commonplace working tree into its existing,
+separate local Git repository. Python 3.9+ and Git; no third-party dependencies.
+The scheduler is macOS launchd.
+
+## Setup
+
+Place this project's files in `~/code/commonplace/`. The default paths are:
+
+- Working tree: `~/Cloud/Google Drive/Commonplace`
+- Git directory: `~/.commonplace/repo.git`
+- Runtime lock and log: `~/.commonplace/checkpoint.lock` and `checkpoint.log`
+
+The working tree must already be initialized with `git init --separate-git-dir`
+and the Git identity must be configured. The script verifies both paths; it does
+not initialize a repository. If your actual working tree path differs, pass
+`--work-tree '/absolute/path/to/Commonplace'` to the commands below, including
+when generating the LaunchAgent. `--git-dir` and `--git` are also configurable.
+
+Before enabling automation, edit `~/.commonplace/repo.git/info/exclude` to add
+local-only ignore patterns. Suggested starting point (adjust to your needs):
+
+```gitignore
+.DS_Store
+*.pdf
+*.zip
+*.tmp
+```
+
+These patterns only exclude untracked files. If a PDF is already tracked, it
+will still be checkpointed; removing it from the index does not erase its past
+versions. Other binary types are not automatically excluded. Review the initial
+snapshot before enabling unattended operation.
+
+```sh
+cd ~/code/commonplace
+python3 commonplace-checkpoint.py --dry-run
+python3 commonplace-checkpoint.py
+```
+
+A dry run lists changes but does not stage or commit them. It still checks
+repository identity, the lock, and deletion safeguards. Clean scheduled runs
+produce no log output.
+
+## Install the LaunchAgent
+
+Run from the source directory, using the persistent Python installation you
+want launchd to use:
+
+```sh
+python3 commonplace-checkpoint.py --write-launch-agent
+plist="$HOME/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist"
+plutil -lint "$plist"
+launchctl bootstrap "gui/$(id -u)" "$plist"
+```
+
+The generated plist contains absolute paths to Python, Git, this script, the
+working tree, and the Git directory. It uses `StartInterval=60`, `RunAtLoad=true`,
+and `ProcessType=Background`. Do not move the script or remove the Python
+installation while it is loaded. The generator refuses to overwrite an existing
+plist. It doesn't load the job itself.
+
+Inspect or trigger the job:
+
+```sh
+launchctl print "gui/$(id -u)/net.jeremydolan.commonplace.checkpoint"
+launchctl kickstart "gui/$(id -u)/net.jeremydolan.commonplace.checkpoint"
+tail -f ~/.commonplace/checkpoint.log
+```
+
+Stop the job:
+
+```sh
+launchctl bootout "gui/$(id -u)/net.jeremydolan.commonplace.checkpoint"
+```
+
+To change its configuration, stop it, remove the plist, generate it again,
+and bootstrap it. To uninstall, stop it and remove the plist. Neither operation
+deletes Git history. If macOS denies the LaunchAgent access to the synced
+folder, inspect the log and resolve the relevant filesystem permission; no
+blanket permissions are automatically granted.
+
+## Checkpoint behavior
+
+- Uses the existing separate Git directory; no second working copy.
+- Commits added, modified and deleted paths using the local Git identity.
+- No commits when there are no changes. No pushes or history pruning.
+- Refuses to run against the wrong repository, detached HEAD, interrupted Git
+  operations, or an index with pre-existing staged or unmerged changes.
+- Uses an advisory lock outside the working tree to prevent overlapping script
+  invocations. This lock does not coordinate with manual Git commands.
+- Refuses deletion of all tracked paths, or deletion of at least 10 paths and
+  at least half the tracked paths. This counts paths, not bytes; bulk renames
+  can trigger the guard. Small intentional deletions are committed normally.
+- Does not intentionally modify working-tree files. Uses the normal Git index.
+- Bypasses Git hooks and commit signing for unattended checkpoints. Commit
+  authorship is the configured local Git identity, **not** verified attribution
+  of changes to people or agents.
+
+If a checkpoint fails after staging, the index may contain staged changes.
+Inspect `git status` and `git diff --cached` in the working tree. Commit the
+intended snapshot manually or unstage it with `git restore --staged -- :/` on a
+branch with an existing commit. The script deliberately does not automatically
+reset the index. On an unborn branch, `git rm --cached -r -- .` can unstage the
+initial snapshot without deleting working files (review first).
+
+If a large deletion is intentional, manually run:
+
+```sh
+python3 commonplace-checkpoint.py --allow-large-deletions
+```
+
+The override applies only to that invocation. If an earlier failure has left
+staged changes, resolve those first. Do not put the override into the LaunchAgent.
+
+## Limits
+
+Polling records observed snapshots, not every individual edit. Google Drive can
+still be syncing during a checkpoint, and there is no transactional guarantee
+across files. Concurrent manual Git operations are not safe: unload the job
+before doing manual index, branch or working-tree operations. Git operations
+may have external side effects if user-configured filters are present.
+
+The local repository protects against deletion from Drive but not disk failure
+or laptop loss. Back up `~/.commonplace/repo.git` independently (e.g. encrypted
+Time Machine). Deleted personal information remains in Git history. The log is
+append-only and not rotated automatically.
+
+V2: Drive API / Activity API attribution, content/version validation, and
+handling of ambiguous or multi-actor changes. No cloud API is used in V1.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+The tests use temporary repositories with separate Git directories; they never
+access the real Commonplace working tree. Actual launchd execution and Google
+Drive syncing must be verified on macOS.
