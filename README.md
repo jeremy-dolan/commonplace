@@ -5,10 +5,43 @@ Dropbox or iCloud, into its separate local Git repository. Nothing depends on a
 particular sync service. Python 3.9+ and Git; no third-party dependencies. The
 scheduler is macOS launchd.
 
+## Quick start
+
+```sh
+# Once: put the tool on your PATH, review the first snapshot, then schedule it.
+ln -s ~/code/commonplace/commonplace.py ~/.local/bin/commonplace
+commonplace checkpoint --work-tree ~/Cloud/'Google Drive'/Commonplace --dry-run
+commonplace install --work-tree ~/Cloud/'Google Drive'/Commonplace
+
+# Day to day: no options needed.
+commonplace status                  # is it installed and working?
+commonplace checkpoint              # take a checkpoint now
+commonplace checkpoint --dry-run    # see what would be committed
+
+# To stop the hourly job (keeps history and config):
+commonplace uninstall
+```
+
+Running `commonplace` with no command only shows help.
+
 ## Setup
 
-Place this project's files in `~/code/commonplace/` and link the script onto
-your `PATH` (here `~/.local/bin`) as `commonplace`:
+These steps happen once.
+
+**1. Create the repository.** The working tree must be a Git working tree whose
+Git directory lives outside it, and a Git identity must be configured (your
+global one is fine). The tool doesn't create the repository. For example:
+
+```sh
+git init --separate-git-dir ~/.commonplace/repo.git ~/Cloud/'Google Drive'/Commonplace
+```
+
+This leaves a small `.git` file in the working tree pointing to the Git
+directory. The tool finds the Git directory through that file, and refuses an
+ordinary repository whose `.git` folder is inside the working tree, since the
+sync service would sync the repository's internals too.
+
+**2. Link the script onto your `PATH`** as `commonplace` (here `~/.local/bin`):
 
 ```sh
 ln -s ~/code/commonplace/commonplace.py ~/.local/bin/commonplace
@@ -16,30 +49,9 @@ ln -s ~/code/commonplace/commonplace.py ~/.local/bin/commonplace
 
 The link runs the script with the first `python3` on your `PATH`.
 
-`commonplace install --work-tree DIR` records the folder to checkpoint in
-`~/.commonplace/config`, and every command reads it from there afterwards.
-Until then, pass `--work-tree` explicitly. The examples below assume you have
-set a shell variable to it, e.g.:
-
-```sh
-wt=~/Cloud/'Google Drive'/Commonplace
-```
-
-The working tree must already be initialized with `git init --separate-git-dir`,
-and the Git identity must be configured. The script does not initialize a
-repository. It finds the Git directory from the `.git` file that command leaves
-in the working tree, and refuses an ordinary repository whose `.git` folder is
-inside the working tree. Pass `--git-dir` to name the Git directory explicitly;
-the script then refuses to run if the `.git` file points anywhere else.
-
-Everything the tool owns lives in `~/.commonplace/`: `config`,
-`checkpoint.lock`, `checkpoint.log` and `checkpoint-state.json`. The Git
-directory can live anywhere outside the working tree; `~/.commonplace/repo.git`
-is a natural place for it. The script uses the `git` found on `PATH`; under
-launchd that is `/usr/bin/git`.
-
-Before enabling automation, edit `~/.commonplace/repo.git/info/exclude` to add
-local-only ignore patterns. Suggested starting point (adjust to your needs):
+**3. Exclude what you don't want checkpointed.** Edit
+`~/.commonplace/repo.git/info/exclude` to add local-only ignore patterns.
+Suggested starting point (adjust to your needs):
 
 ```gitignore
 .DS_Store
@@ -50,52 +62,60 @@ local-only ignore patterns. Suggested starting point (adjust to your needs):
 
 These patterns only exclude untracked files. If a PDF is already tracked, it
 will still be checkpointed; removing it from the index does not erase its past
-versions. Other binary types are not automatically excluded. Review the initial
-snapshot before enabling unattended operation.
+versions. Other binary types are not automatically excluded.
+
+**4. Review the first snapshot.** Until `install` has recorded the working
+tree, commands need `--work-tree`:
 
 ```sh
+wt=~/Cloud/'Google Drive'/Commonplace
 commonplace checkpoint --work-tree "$wt" --dry-run
-commonplace checkpoint --work-tree "$wt"
 ```
 
-Once a working tree is recorded, `commonplace checkpoint --dry-run` is enough.
 A dry run lists changes but does not stage or commit them. It still checks
-repository identity, the lock, and deletion safeguards. Clean scheduled runs
-produce no log output. Running the script with no command only shows help.
+repository identity, the lock, and deletion safeguards. Adjust the excludes
+until the list looks right.
 
-## Install the LaunchAgent
-
-Preview what it will write first if you like; `--show` changes nothing:
+**5. Install the hourly job.** Preview what it will write first if you like;
+`--show` changes nothing:
 
 ```sh
 commonplace install --work-tree "$wt" --show
 commonplace install --work-tree "$wt"
 ```
 
-`install` records the working tree and its Git directory in
-`~/.commonplace/config`, writes
-`~/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist`, and
-starts it with `launchctl bootstrap`, so the first checkpoint runs immediately.
-After that it runs hourly and at each login. It prints what it installed,
-refuses if the job is already installed, and removes the plist again if launchd
-won't start it. Without `--work-tree`, it uses the working tree already in the
-config.
+`install` does three things:
 
-The plist contains only absolute paths to Python and this script; the job reads
-the working tree and Git directory from the config on every run. Each run also
-checks that the working tree's `.git` file still points to the recorded Git
-directory. To checkpoint a different folder, edit the config; the next run uses
-it. The script path in the plist is the real file, not the link. The Python is
-the one that ran `install`, which through the link is the first `python3` on
-your `PATH` (e.g. Homebrew's). For the job to use a different Python, such as
-Apple's, which Homebrew upgrades don't affect, run `install` with it directly:
+- records the working tree and its Git directory in `~/.commonplace/config`,
+  which every command reads from then on;
+- writes `~/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist`;
+- starts it with `launchctl bootstrap`, so the first checkpoint runs
+  immediately. After that it runs hourly and at each login.
+
+It prints what it installed, refuses if the job is already installed, and
+removes the plist again if launchd won't start it.
+
+The plist contains only absolute paths to Python and this script (the real
+file, not the link); the job reads the working tree and Git directory from the
+config on every run. The Python is the one that ran `install`, which through
+the link is the first `python3` on your `PATH` (e.g. Homebrew's). For the job to
+use a different Python, such as Apple's, which Homebrew upgrades don't affect,
+run `install` with it directly:
 
 ```sh
 /usr/bin/python3 ~/code/commonplace/commonplace.py install --work-tree "$wt"
 ```
 
 Do not move the script or remove that Python installation while the job is
-installed.
+installed. If macOS denies the job access to the synced folder, inspect the log
+and resolve the relevant filesystem permission; no blanket permissions are
+automatically granted.
+
+## Everyday use
+
+Once installed, the job runs by itself. Clean runs produce no log output, and
+you only hear from it if something goes wrong (see
+[Failure notifications](#failure-notifications)).
 
 Check on it:
 
@@ -107,27 +127,48 @@ commonplace status
 configured working tree and Git directory, the last checkpoint commit, whether
 scheduled runs are currently failing, and the last line of the log.
 
-For more detail, or to trigger a run now:
+Take a checkpoint now, for example before a big reorganization, or preview one:
 
 ```sh
-launchctl print "gui/$(id -u)/net.jeremydolan.commonplace.checkpoint"
+commonplace checkpoint
+commonplace checkpoint --dry-run
+```
+
+A manual checkpoint prints its result and errors in the terminal. To trigger
+the scheduled job itself instead, or for more detail on it:
+
+```sh
 launchctl kickstart "gui/$(id -u)/net.jeremydolan.commonplace.checkpoint"
+launchctl print "gui/$(id -u)/net.jeremydolan.commonplace.checkpoint"
 tail -f ~/.commonplace/checkpoint.log
 ```
 
-To remove it:
+## Changing or removing the job
 
-```sh
-commonplace uninstall
-```
+- **Checkpoint a different folder:** edit `~/.commonplace/config`. The next run
+  uses it. Each run checks that the working tree's `.git` file still points to
+  the recorded Git directory, so update both together.
+- **Use a different Python, or after moving this project:** run
+  `commonplace uninstall`, then `commonplace install` again (no options needed,
+  since the config is kept).
+- **Stop it:** `commonplace uninstall` stops the job with `launchctl bootout`
+  and deletes the plist. It leaves the config, Git history, log and
+  notification state in place.
 
-`uninstall` stops the job with `launchctl bootout` and deletes the plist. It
-leaves the config, Git history, log and notification state in place, so a later
-`commonplace install` needs no options. To change which Python the job uses, or
-after moving this project, run `uninstall`, then `install` again.
-If macOS denies the job access to the synced folder, inspect the log and resolve
-the relevant filesystem permission; no blanket permissions are automatically
-granted.
+## Where things live
+
+| Path | What |
+| --- | --- |
+| `~/.commonplace/config` | Working tree and Git directory, written by `install`; safe to edit |
+| `~/.commonplace/checkpoint.log` | Output of scheduled runs (append-only, not rotated) |
+| `~/.commonplace/checkpoint-state.json` | Failure-notification state |
+| `~/.commonplace/checkpoint.lock` | Prevents overlapping checkpoints |
+| `~/.commonplace/repo.git` | The Git directory, if you create it there as above |
+| `~/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist` | The hourly job, written by `install` |
+
+`--work-tree` and `--git-dir` override the config for a single `checkpoint` or
+`install`. The tool uses the `git` found on `PATH`; under launchd that is
+`/usr/bin/git`.
 
 ## Failure notifications
 
@@ -187,10 +228,10 @@ LaunchAgent.
 
 Polling records observed snapshots, not every individual edit. A sync service
 can still be syncing during a checkpoint, and there is no transactional
-guarantee across files. Concurrent manual Git operations are not safe: unload
-the job before doing manual index, branch or working-tree operations. Git
-operations may have external side effects if user-configured filters are
-present.
+guarantee across files. Concurrent manual Git operations are not safe: run
+`commonplace uninstall` before doing manual index, branch or working-tree
+operations, and `commonplace install` afterwards. Git operations may have
+external side effects if user-configured filters are present.
 
 The local repository protects against deletion from the synced folder but not
 disk failure or laptop loss. Back up `~/.commonplace/repo.git` independently
@@ -207,6 +248,7 @@ cd ~/code/commonplace
 python3 -m unittest discover -s tests -v
 ```
 
-The tests use temporary repositories with separate Git directories; they never
-access a real working tree. Actual launchd execution and folder syncing must be
-verified on macOS.
+The tests use temporary repositories with separate Git directories and a
+temporary home folder; they never touch a real working tree, config or
+LaunchAgent. Actual launchd execution and folder syncing must be verified on
+macOS.
