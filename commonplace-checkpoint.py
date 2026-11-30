@@ -137,7 +137,7 @@ def write_launch_agent(args):
             plistlib.dump(config, f)
     except FileExistsError as exc:
         raise CheckpointError(f"{destination} already exists; unload and remove it before regenerating") from exc
-    log(f"Wrote {destination}; not loaded yet")
+    log(f"Wrote {destination}; it runs from your next login, or start it now with launchctl bootstrap")
 
 
 def main():
@@ -147,7 +147,8 @@ def main():
     parser.add_argument("--git", default=shutil.which("git"))
     parser.add_argument("--dry-run", action="store_true", help="show changes without staging or committing")
     parser.add_argument("--allow-large-deletions", action="store_true", help="manual override for intentional bulk deletions")
-    parser.add_argument("--write-launch-agent", action="store_true", help="generate (but do not load) the macOS LaunchAgent")
+    parser.add_argument("--write-launch-agent", action="store_true", help="write the LaunchAgent plist to ~/Library/LaunchAgents. It runs from "
+                        "your next login; use `launchctl bootstrap` to start it now")
     args = parser.parse_args()
     args.work_tree = args.work_tree.expanduser().resolve()
     args.git_dir = args.git_dir.expanduser().resolve()

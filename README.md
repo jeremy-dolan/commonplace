@@ -59,7 +59,9 @@ The generated plist contains absolute paths to Python, Git, this script, the
 working tree, and the Git directory. It uses `StartInterval=60`, `RunAtLoad=true`,
 and `ProcessType=Background`. Do not move the script or remove the Python
 installation while it is loaded. The generator refuses to overwrite an existing
-plist. It doesn't load the job itself.
+plist. It doesn't start the job itself, but launchd loads every plist in
+`~/Library/LaunchAgents` at login, so writing it installs the job from your
+next login onward. `launchctl bootstrap` starts it immediately.
 
 Inspect or trigger the job:
 
