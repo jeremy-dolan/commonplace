@@ -1,4 +1,6 @@
 import fcntl
+import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -7,6 +9,9 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "commonplace-checkpoint.py"
+_spec = importlib.util.spec_from_file_location("commonplace_checkpoint", SCRIPT)
+checkpoint = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(checkpoint)
 
 
 class CheckpointTests(unittest.TestCase):
@@ -101,6 +106,57 @@ class CheckpointTests(unittest.TestCase):
         self.git("read-tree", "--empty")
         self.assertIn("2 added", self.run_checkpoint())
         self.assertEqual(self.git("rev-list", "--count", "HEAD"), "1")
+
+
+class FailureNotificationTests(unittest.TestCase):
+    """Exercise the notification state machine with a stub instead of osascript."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.state = Path(self.temp.name) / "checkpoint-state.json"
+        self.sent = []
+        self.deliver = True
+
+    def run_at(self, hours, error=None):
+        def send(message):
+            self.sent.append(message)
+            return self.deliver
+        checkpoint.track_failures(self.state, error, send=send, now=hours * 3600)
+
+    def test_success_while_working_is_silent(self):
+        self.run_at(0)
+        self.run_at(1)
+        self.assertEqual(self.sent, [])
+        self.assertFalse(self.state.exists())
+
+    def test_failure_then_daily_reminder_then_recovery(self):
+        self.run_at(0, "boom")
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("Checkpoint failed: boom", self.sent[0])
+        for hour in range(1, 24):
+            self.run_at(hour, "boom")
+        self.assertEqual(len(self.sent), 1)
+        self.run_at(24, "boom")
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("Still failing", self.sent[1])
+        self.assertEqual(json.loads(self.state.read_text())["since"], 0)
+        self.run_at(25)
+        self.assertEqual(self.sent[2], "Checkpoints are working again.")
+        self.run_at(26)
+        self.assertEqual(len(self.sent), 3)
+
+    def test_undelivered_notification_is_retried(self):
+        self.deliver = False
+        self.run_at(0, "boom")
+        self.run_at(1, "boom")
+        self.assertEqual(len(self.sent), 2)
+        self.assertFalse(self.state.exists())
+
+    def test_corrupt_state_treated_as_working(self):
+        self.state.write_text("not json")
+        self.run_at(0, "boom")
+        self.assertIn("Checkpoint failed", self.sent[0])
 
 
 if __name__ == "__main__":

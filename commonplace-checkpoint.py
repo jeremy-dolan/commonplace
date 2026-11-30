@@ -3,15 +3,19 @@
 
 import argparse
 import fcntl
+import json
 import os
 from pathlib import Path
 import plistlib
 import shutil
 import subprocess
 import sys
+import time
+import traceback
 from datetime import datetime
 
 LABEL = "net.jeremydolan.commonplace.checkpoint"
+REMIND_AFTER = 24 * 60 * 60  # seconds between "still failing" notifications
 
 
 class CheckpointError(Exception):
@@ -114,6 +118,63 @@ def checkpoint(args):
         raise CheckpointError(f"{exc}; staging may have occurred; inspect git status before retrying") from exc
 
 
+def notify(message):
+    """Show a macOS notification. Returns True if osascript accepted it."""
+    # Pass the message as an argument rather than splicing it into AppleScript source.
+    script = ["-e", "on run argv",
+              "-e", 'display notification (item 1 of argv) with title "Commonplace checkpoint"',
+              "-e", "end run"]
+    try:
+        result = subprocess.run(["/usr/bin/osascript", *script, message[:300]],
+                                capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"WARNING: notification failed: {exc}", error=True)
+        return False
+    if result.returncode:
+        log(f"WARNING: notification failed: {os.fsdecode(result.stderr).strip()}", error=True)
+        return False
+    return True
+
+
+def track_failures(state_path, error, *, send=notify, now=None):
+    """Notify when checkpoints start failing, once a day while they keep failing,
+    and when they recover. Clean runs that were already working stay silent."""
+    now = time.time() if now is None else now
+    try:
+        state = json.loads(state_path.read_text())
+        if not isinstance(state, dict):
+            state = {}
+    except FileNotFoundError:
+        state = {}
+    except (OSError, ValueError) as exc:
+        log(f"WARNING: ignoring unreadable {state_path}: {exc}", error=True)
+        state = {}
+    failing = state.get("failing") is True
+    if error is None:
+        if not failing:
+            return
+        message = "Checkpoints are working again."
+        new_state = {"failing": False}
+    else:
+        if failing and now - state.get("notified", 0) < REMIND_AFTER:
+            return
+        since = state.get("since", now) if failing else now
+        if failing:
+            started = datetime.fromtimestamp(since).strftime("%b %-d %H:%M")
+            message = f"Still failing (since {started}): {error}"
+        else:
+            message = f"Checkpoint failed: {error}"
+        new_state = {"failing": True, "since": since, "notified": now}
+    if not send(message):
+        return  # Leave the state alone so the next run tries again.
+    try:
+        tmp = state_path.with_name(state_path.name + ".tmp")
+        tmp.write_text(json.dumps(new_state) + "\n")
+        tmp.replace(state_path)
+    except OSError as exc:
+        log(f"WARNING: could not save {state_path}: {exc}", error=True)
+
+
 def write_launch_agent(args):
     if sys.platform != "darwin":
         raise CheckpointError("LaunchAgents are supported only on macOS")
@@ -124,7 +185,8 @@ def write_launch_agent(args):
     config = {
         "Label": LABEL,
         "ProgramArguments": [sys.executable, str(Path(__file__).resolve()),
-                             "--work-tree", str(args.work_tree), "--git-dir", str(args.git_dir)],
+                             "--work-tree", str(args.work_tree), "--git-dir", str(args.git_dir),
+                             "--notify"],
         "StartInterval": 3600,  # hourly
         "RunAtLoad": True,
         "ProcessType": "Background",
@@ -147,6 +209,9 @@ def main():
     parser.add_argument("--allow-large-deletions", action="store_true", help="manual override for intentional bulk deletions")
     parser.add_argument("--write-launch-agent", action="store_true", help="write the LaunchAgent plist to ~/Library/LaunchAgents. It runs from "
                         "your next login; use `launchctl bootstrap` to start it now")
+    parser.add_argument("--notify", action="store_true",
+                        help="show a macOS notification when checkpoints start failing, daily while they "
+                        "keep failing, and when they recover (the LaunchAgent uses this)")
     args = parser.parse_args()
     args.work_tree = args.work_tree.expanduser().resolve()
     args.git_dir = args.git_dir.expanduser().resolve()
@@ -154,12 +219,17 @@ def main():
     args.git = shutil.which("git")
     if not args.git:
         parser.error("git executable not found")
-    if args.write_launch_agent and (args.dry_run or args.allow_large_deletions):
+    if args.write_launch_agent and (args.dry_run or args.allow_large_deletions or args.notify):
         parser.error("--write-launch-agent cannot be combined with checkpoint flags")
-    try:
-        if args.write_launch_agent:
+    if args.write_launch_agent:
+        try:
             write_launch_agent(args)
             return 0
+        except (CheckpointError, OSError) as exc:
+            log(f"ERROR: {exc}", error=True)
+            return 1
+    error = None
+    try:
         if not args.git_dir.is_dir():
             raise CheckpointError("Git directory is missing")
         with (args.git_dir.parent / "checkpoint.lock").open("a") as lock:
@@ -168,12 +238,18 @@ def main():
             except BlockingIOError:
                 if args.dry_run:
                     log("Another checkpoint is running; skipped")
-                return 0
+                return 0  # Not a result, so it doesn't change the failure state.
             checkpoint(args)
-        return 0
     except (CheckpointError, OSError) as exc:
         log(f"ERROR: {exc}", error=True)
-        return 1
+        error = exc
+    except Exception as exc:  # A bug in this script shouldn't fail silently either.
+        log(f"ERROR: unexpected {type(exc).__name__}: {exc}", error=True)
+        traceback.print_exc()
+        error = exc
+    if args.notify:
+        track_failures(args.git_dir.parent / "checkpoint-state.json", error)
+    return 1 if error else 0
 
 
 if __name__ == "__main__":

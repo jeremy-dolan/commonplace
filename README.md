@@ -10,7 +10,8 @@ Place this project's files in `~/code/commonplace/`. The default paths are:
 
 - Working tree: `~/Cloud/Google Drive/Commonplace`
 - Git directory: `~/.commonplace/repo.git`
-- Runtime lock and log: `~/.commonplace/checkpoint.lock` and `checkpoint.log`
+- Runtime lock, log and notification state: `~/.commonplace/checkpoint.lock`,
+  `checkpoint.log` and `checkpoint-state.json`
 
 The working tree must already be initialized with `git init --separate-git-dir`
 and the Git identity must be configured. The script verifies both paths; it does
@@ -83,6 +84,26 @@ and bootstrap it. To uninstall, stop it and remove the plist. Neither operation
 deletes Git history. If macOS denies the LaunchAgent access to the synced
 folder, inspect the log and resolve the relevant filesystem permission; no
 blanket permissions are automatically granted.
+
+## Failure notifications
+
+The LaunchAgent runs the script with `--notify`, so a failing scheduled
+checkpoint doesn't go unnoticed. It shows a macOS notification when checkpoints
+start failing, once a day while they keep failing, and once when they recover.
+Successful runs stay silent. Manual runs don't notify unless you pass `--notify`,
+because their errors already appear in the terminal.
+
+`~/.commonplace/checkpoint-state.json` records whether the last result was a
+failure and when you were last notified. Deleting it is safe; the next failure
+will notify again. If a notification can't be delivered, the state is left
+unchanged so the next run tries again.
+
+Notifications come from `osascript`, so macOS lists them under Script Editor
+in System Settings → Notifications. Make sure they are allowed there. To check:
+
+```sh
+osascript -e 'display notification "test" with title "Commonplace checkpoint"'
+```
 
 ## Checkpoint behavior
 
