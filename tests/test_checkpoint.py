@@ -89,6 +89,23 @@ class CheckpointTests(unittest.TestCase):
         other.mkdir()
         self.assertIn("does not match", self.run_checkpoint("--git-dir", str(other), ok=False))
 
+    def test_git_dir_found_from_work_tree(self):
+        self.write("new.md", "new")
+        result = subprocess.run([sys.executable, str(SCRIPT), "--work-tree", str(self.work)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("1 added", result.stdout)
+
+    def test_git_dir_inside_work_tree_refused(self):
+        plain = Path(self.temp.name) / "plain"
+        plain.mkdir()
+        subprocess.check_call(["git", "init", "-q", str(plain)])
+        result = subprocess.run([sys.executable, str(SCRIPT), "--work-tree", str(plain)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("inside the working tree", result.stderr)
+        self.assertFalse((plain / "checkpoint.lock").exists())
+
     def test_lock(self):
         self.write("new.md", "new")
         with (self.repo.parent / "checkpoint.lock").open("a") as lock:

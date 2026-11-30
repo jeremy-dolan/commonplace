@@ -7,19 +7,25 @@ scheduler is macOS launchd.
 
 ## Setup
 
-Place this project's files in `~/code/commonplace/`. The default paths are:
+Place this project's files in `~/code/commonplace/`. Every command takes
+`--work-tree`, the folder to checkpoint. The examples below assume you have set
+a shell variable to it, e.g.:
 
-- Working tree: `~/Cloud/Google Drive/Commonplace`
-- Git directory: `~/.commonplace/repo.git`
-- Runtime lock, log and notification state: `~/.commonplace/checkpoint.lock`,
-  `checkpoint.log` and `checkpoint-state.json`
+```sh
+wt=~/Cloud/'Google Drive'/Commonplace
+```
 
-The working tree must already be initialized with `git init --separate-git-dir`
-and the Git identity must be configured. The script verifies both paths; it does
-not initialize a repository. If your actual working tree path differs, pass
-`--work-tree '/absolute/path/to/Commonplace'` to the commands below, including
-when generating the LaunchAgent. `--git-dir` is also configurable. The script
-uses the `git` found on `PATH`; under launchd that is `/usr/bin/git`.
+The working tree must already be initialized with `git init --separate-git-dir`,
+and the Git identity must be configured. The script does not initialize a
+repository. It finds the Git directory from the `.git` file that command leaves
+in the working tree, and refuses an ordinary repository whose `.git` folder is
+inside the working tree. Pass `--git-dir` to name the Git directory explicitly;
+the script then refuses to run if the `.git` file points anywhere else.
+
+The lock, log and notification state live next to the Git directory. For a Git
+directory at `~/.commonplace/repo.git`, they are `~/.commonplace/checkpoint.lock`,
+`checkpoint.log` and `checkpoint-state.json`. The script uses the `git` found on
+`PATH`; under launchd that is `/usr/bin/git`.
 
 Before enabling automation, edit `~/.commonplace/repo.git/info/exclude` to add
 local-only ignore patterns. Suggested starting point (adjust to your needs):
@@ -38,8 +44,8 @@ snapshot before enabling unattended operation.
 
 ```sh
 cd ~/code/commonplace
-python3 commonplace-checkpoint.py --dry-run
-python3 commonplace-checkpoint.py
+python3 commonplace-checkpoint.py --work-tree "$wt" --dry-run
+python3 commonplace-checkpoint.py --work-tree "$wt"
 ```
 
 A dry run lists changes but does not stage or commit them. It still checks
@@ -52,7 +58,7 @@ Run from the source directory, using the persistent Python installation you
 want launchd to use:
 
 ```sh
-python3 commonplace-checkpoint.py --write-launch-agent
+python3 commonplace-checkpoint.py --work-tree "$wt" --write-launch-agent
 plist="$HOME/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist"
 plutil -lint "$plist"
 launchctl bootstrap "gui/$(id -u)" "$plist"
@@ -133,7 +139,7 @@ initial snapshot without deleting working files (review first).
 If a large deletion is intentional, manually run:
 
 ```sh
-python3 commonplace-checkpoint.py --allow-large-deletions
+python3 commonplace-checkpoint.py --work-tree "$wt" --allow-large-deletions
 ```
 
 The override applies only to that invocation. If an earlier failure has left

@@ -56,6 +56,22 @@ def status(args):
             for entry in raw.split(b"\0") if entry]
 
 
+def find_git_dir(args):
+    """Fill in args.git_dir from the working tree's .git file if it wasn't given."""
+    if not args.work_tree.is_dir():
+        raise CheckpointError(f"working tree {args.work_tree} is missing")
+    if args.git_dir is None:
+        result = git(args, "rev-parse", "--absolute-git-dir", check=False)
+        if result.returncode:
+            raise CheckpointError(f"{args.work_tree} is not a Git working tree")
+        args.git_dir = Path(os.fsdecode(result.stdout).rstrip("\n")).resolve()
+    # The lock, log and state live next to the Git directory, so it must be outside
+    # the working tree or they would be checkpointed (and synced) themselves.
+    if args.git_dir == args.work_tree or args.work_tree in args.git_dir.parents:
+        raise CheckpointError("Git directory is inside the working tree; "
+                              "set it up with git init --separate-git-dir")
+
+
 def verify_repo(args):
     if not args.work_tree.is_dir() or not args.git_dir.is_dir():
         raise CheckpointError("expected working tree or Git directory is missing")
@@ -203,8 +219,10 @@ def write_launch_agent(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--work-tree", type=Path, default=Path.home() / "Cloud/Google Drive/Commonplace")
-    parser.add_argument("--git-dir", type=Path, default=Path.home() / ".commonplace/repo.git")
+    parser.add_argument("--work-tree", type=Path, required=True,
+                        help="the folder to checkpoint")
+    parser.add_argument("--git-dir", type=Path,
+                        help="its separate Git directory (default: where the working tree's .git file points)")
     parser.add_argument("--dry-run", action="store_true", help="show changes without staging or committing")
     parser.add_argument("--allow-large-deletions", action="store_true", help="manual override for intentional bulk deletions")
     parser.add_argument("--write-launch-agent", action="store_true", help="write the LaunchAgent plist to ~/Library/LaunchAgents. It runs from "
@@ -214,7 +232,8 @@ def main():
                         "keep failing, and when they recover (the LaunchAgent uses this)")
     args = parser.parse_args()
     args.work_tree = args.work_tree.expanduser().resolve()
-    args.git_dir = args.git_dir.expanduser().resolve()
+    if args.git_dir is not None:
+        args.git_dir = args.git_dir.expanduser().resolve()
     # Under launchd, PATH is /usr/bin:/bin:/usr/sbin:/sbin, so this finds Apple's Git.
     args.git = shutil.which("git")
     if not args.git:
@@ -223,6 +242,7 @@ def main():
         parser.error("--write-launch-agent cannot be combined with checkpoint flags")
     if args.write_launch_agent:
         try:
+            find_git_dir(args)
             write_launch_agent(args)
             return 0
         except (CheckpointError, OSError) as exc:
@@ -230,6 +250,7 @@ def main():
             return 1
     error = None
     try:
+        find_git_dir(args)
         if not args.git_dir.is_dir():
             raise CheckpointError("Git directory is missing")
         with (args.git_dir.parent / "checkpoint.lock").open("a") as lock:
@@ -247,7 +268,9 @@ def main():
         log(f"ERROR: unexpected {type(exc).__name__}: {exc}", error=True)
         traceback.print_exc()
         error = exc
-    if args.notify:
+    # Scheduled runs always pass --git-dir, so the state file has a home even if
+    # the working tree has gone missing.
+    if args.notify and args.git_dir is not None:
         track_failures(args.git_dir.parent / "checkpoint-state.json", error)
     return 1 if error else 0
 
