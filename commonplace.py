@@ -27,6 +27,8 @@ LOCK = HOME_DIR / "checkpoint.lock"
 LOG = HOME_DIR / "checkpoint.log"
 STATE = HOME_DIR / "checkpoint-state.json"
 LAST_CHECK = HOME_DIR / "last-check.json"
+INTERVAL = 60 * 60  # seconds between scheduled checkpoints
+STALE_AFTER = 3 * INTERVAL  # status warns when the last check is older than this
 REMIND_AFTER = 24 * 60 * 60  # seconds between "still failing" notifications
 # Seconds before a Git command is stopped. status, add and commit may have to read
 # every changed file, which can be slow if a sync service must download it first.
@@ -390,7 +392,7 @@ def launch_agent_config():
     return {
         "Label": LABEL,
         "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "checkpoint", "--notify"],
-        "StartInterval": 3600,  # hourly
+        "StartInterval": INTERVAL,
         "RunAtLoad": True,
         "ProcessType": "Background",
         "StandardOutPath": str(LOG),
@@ -478,11 +480,18 @@ def human_size(kib):
 
 
 def pending_changes(args):
+    """Describe what the next checkpoint would commit, or why it would refuse."""
     rows = status(args)
-    added = sum(xy == "??" or xy[0] == "A" for xy, _ in rows)
-    deleted = sum("D" in xy for xy, _ in rows)
-    counts = {"added": added, "modified": len(rows) - added - deleted, "deleted": deleted}
-    return ", ".join(f"{n} {kind}" for kind, n in counts.items() if n) or "none"
+    counts = {"added": 0, "modified": 0, "deleted": 0}
+    for xy, _ in rows:
+        if xy == "AD":
+            continue  # Staged as new, then deleted: nothing to commit.
+        kind = "added" if xy == "??" or xy[0] == "A" else "deleted" if "D" in xy else "modified"
+        counts[kind] += 1
+    pending = ", ".join(f"{n} {kind}" for kind, n in counts.items() if n) or "none"
+    if any(xy != "??" and xy[0] != " " for xy, _ in rows):
+        pending += "; the index has staged changes, so checkpoints will refuse until they are resolved"
+    return pending
 
 
 def show_status(args):
@@ -524,6 +533,12 @@ def show_status(args):
         field("Last check", f"{ago(time.time() - last['time'])}, failed{failing}")
         field("", last.get("result"))
         field("Log", tilde(LOG))
+    # The job records every run, even with no changes, so an old record means it
+    # isn't running. launchd skips runs while the Mac sleeps and catches up on
+    # wake, so a long sleep can explain it until the next run.
+    if loaded and "time" in last and time.time() - last["time"] > STALE_AFTER:
+        field("", f"WARNING: no check in over {STALE_AFTER // 3600} hours; the job may have "
+                  "stopped running (normal just after the Mac wakes from a long sleep)")
 
     git_path = shutil.which("git")
     if not config or not git_path:

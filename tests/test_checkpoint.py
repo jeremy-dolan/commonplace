@@ -291,6 +291,34 @@ class CheckpointTests(unittest.TestCase):
         (self.work / "keep.md").unlink()
         self.assertIn("Pending changes: 1 added, 1 modified, 1 deleted", self.cli("status").stdout)
 
+    def test_status_counts_each_change_once_and_flags_staged(self):
+        self.write_config()
+        self.write("new.md", "new")
+        self.git("add", "new.md")
+        (self.work / "new.md").unlink()  # "AD": staged as new, then deleted
+        self.write("README.md", "changed")
+        self.assertIn("Pending changes: 1 modified; the index has staged changes, so checkpoints will refuse",
+                      self.cli("status").stdout)
+
+    def status_with_last_check(self, age, loaded=True):
+        self.write_config()
+        self.tool_dir.mkdir(exist_ok=True)
+        last_check = self.tool_dir / "last-check.json"
+        commonplace.record_check(last_check, None, "no changes", now=time.time() - age)
+        plist = self.home / "agent.plist"
+        plist.touch()
+        out = io.StringIO()
+        with mock.patch.multiple(commonplace, CONFIG=self.tool_dir / "config", LAST_CHECK=last_check,
+                                 PLIST=plist, job_loaded=lambda: loaded), contextlib.redirect_stdout(out):
+            commonplace.show_status(None)
+        return out.getvalue()
+
+    def test_status_warns_when_checks_stop(self):
+        self.assertNotIn("WARNING", self.status_with_last_check(2 * 3600))
+        self.assertIn("WARNING: no check in over 3 hours", self.status_with_last_check(4 * 3600))
+        # Not loaded: the LaunchAgent line already says why nothing runs.
+        self.assertNotIn("WARNING", self.status_with_last_check(4 * 3600, loaded=False))
+
     def test_status_shows_failure(self):
         self.write_config()
         self.git("checkout", "-q", "--detach")

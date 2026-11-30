@@ -159,8 +159,11 @@ Recent commits:
 The last check is the most recent checkpoint run of the configured working
 tree, scheduled or manual (dry runs and one-off checkpoints of other folders
 don't count). If it failed, status shows the error, how long checkpoints have
-been failing, and where the log is. Pending changes are what the next
-checkpoint would commit.
+been failing, and where the log is. If the job is loaded but nothing has run
+for over three hours, status warns that it may have stopped; that is normal
+just after the Mac wakes from a long sleep, until the next run. Pending changes
+are what the next checkpoint would commit, with a warning if staged changes in
+the index will make it refuse.
 
 Take a checkpoint now, for example before a big reorganization, or preview one:
 
