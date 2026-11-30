@@ -83,6 +83,12 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(head, self.git("rev-parse", "HEAD"))
         self.assertEqual(index, (self.repo / "index").read_bytes())
 
+    def test_short_dry_run_flag(self):
+        self.write("new.md", "new")
+        head = self.git("rev-parse", "HEAD")
+        self.assertIn("Would checkpoint", self.run_checkpoint("-n"))
+        self.assertEqual(head, self.git("rev-parse", "HEAD"))
+
     def test_manual_stage_refused(self):
         self.write("README.md", "manual")
         self.git("add", "README.md")

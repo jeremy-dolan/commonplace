@@ -16,7 +16,7 @@ commonplace install --work-tree ~/Cloud/'Google Drive'/Commonplace
 # Day to day: no options needed.
 commonplace status                  # is it installed and working?
 commonplace checkpoint              # take a checkpoint now
-commonplace checkpoint --dry-run    # see what would be committed
+commonplace checkpoint -n          # see what would be committed (--dry-run)
 
 # To stop the hourly job (keeps history and config):
 commonplace uninstall

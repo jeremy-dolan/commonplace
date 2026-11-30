@@ -408,7 +408,7 @@ def main():
     checkpoint_parser = commands.add_parser(
         "checkpoint", parents=[paths], help="take a checkpoint now",
         description="Commit any changes in the working tree as a checkpoint.")
-    checkpoint_parser.add_argument("--dry-run", action="store_true", help="show changes without staging or committing")
+    checkpoint_parser.add_argument("-n", "--dry-run", action="store_true", help="show changes without staging or committing")
     checkpoint_parser.add_argument("--allow-large-deletions", action="store_true",
                             help="manual override for intentional bulk deletions")
     checkpoint_parser.add_argument("--notify", action="store_true",
