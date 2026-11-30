@@ -191,6 +191,26 @@ def check_deletions(args, deleted, tracked):
         log("WARNING: " + message + " (explicit override)", error=True)
 
 
+def check_nested_repos(rows):
+    # With --untracked-files=all, status lists untracked files one by one; only
+    # a directory holding its own Git repository is listed as "dir/". git add
+    # would record just that repository's current commit, not its files.
+    nested = [path for xy, path in rows if xy == "??" and path.endswith("/")]
+    if nested:
+        raise CheckpointError(f"Git repository inside the working tree ({', '.join(map(repr, nested))}): "
+                              "a checkpoint would record only its current commit, not its files; "
+                              "remove its .git, or exclude it in the Git directory's info/exclude")
+
+
+def check_identity(args):
+    for ident in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+        result = git(args, "var", ident, check=False)
+        if result.returncode:
+            reason = os.fsdecode(result.stderr).strip().splitlines()[-1:] or ["unknown"]
+            raise CheckpointError(f"no usable Git identity ({reason[0]}); "
+                                  "set user.name and user.email with git config --global")
+
+
 def line_counts(args):
     """Map each staged path to (insertions, deletions), or None for binary files."""
     raw = output(args, "diff", "--cached", "--numstat", "-z", "--no-renames")
@@ -237,6 +257,11 @@ def checkpoint(args):
         return "no changes"
     tracked = len([p for p in output(args, "ls-files", "-z").split(b"\0") if p])
     check_deletions(args, sum(xy[1] == "D" for xy, _ in rows), tracked)
+    # Refuse anything that would fail or go wrong after staging here, before
+    # staging, since a failed checkpoint that leaves the index staged blocks the
+    # next ones until someone resolves it.
+    check_nested_repos(rows)
+    check_identity(args)
     if args.dry_run:
         log("Would checkpoint:")
         for xy, path in rows:

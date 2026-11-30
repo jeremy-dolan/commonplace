@@ -100,6 +100,34 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn("already has staged", self.run_checkpoint(ok=False))
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "README.md")
 
+    def test_nested_repository_refused_before_staging(self):
+        nested = self.work / "notes"
+        nested.mkdir()
+        subprocess.check_call(["git", "init", "-q", str(nested)])
+        (nested / "a.md").write_text("a")
+        self.write("new.md", "new")
+        index = (self.repo / "index").read_bytes()
+        for args in (["--dry-run"], []):
+            output = self.run_checkpoint(*args, ok=False)
+            self.assertIn("Git repository inside the working tree ('notes/')", output)
+        self.assertEqual(index, (self.repo / "index").read_bytes())
+        # Once excluded, the rest is checkpointed.
+        with (self.repo / "info/exclude").open("a") as f:
+            f.write("\n/notes/\n")
+        self.assertIn("+new.md (+1)", self.run_checkpoint())
+
+    def test_missing_identity_refused_before_staging(self):
+        self.git("config", "--unset", "user.email")
+        self.git("config", "user.useConfigOnly", "true")
+        self.write("new.md", "new")
+        index = (self.repo / "index").read_bytes()
+        output = self.run_checkpoint(ok=False)
+        self.assertIn("no usable Git identity (fatal: no email was given", output)
+        self.assertNotIn("staging may have occurred", output)
+        self.assertEqual(index, (self.repo / "index").read_bytes())
+        self.git("config", "user.email", "test@example.invalid")
+        self.assertIn("+new.md (+1)", self.run_checkpoint())
+
     def test_all_deletions_refused_and_override(self):
         for p in self.work.glob("*.md"):
             p.unlink()

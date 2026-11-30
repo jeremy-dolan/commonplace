@@ -245,6 +245,9 @@ osascript -e 'display notification "test" with title "Commonplace checkpoint"'
 - No commits when there are no changes. No pushes or history pruning.
 - Refuses to run against the wrong repository, detached HEAD, interrupted Git
   operations, or an index with pre-existing staged or unmerged changes.
+- Refuses an untracked Git repository nested inside the working tree, which
+  Git would record as a single commit ID rather than its files. Remove its
+  `.git` or exclude the folder in `info/exclude`.
 - Uses an advisory lock outside the working tree to prevent overlapping script
   invocations. This lock does not coordinate with manual Git commands.
 - Refuses deletion of all tracked paths, or deletion of at least 10 paths and
