@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep a revision history of a directory as periodic checkpoints in a Git repository stored outside it."""
+"""Keep a revision history of a directory as periodic Git checkpoints."""
 
 import argparse
 import configparser
@@ -100,7 +100,7 @@ def status(args):
 
 
 def find_git_dir(args):
-    """Fill in args.git_dir from the working tree's .git file if it wasn't given."""
+    """Fill in args.git_dir from the working tree's .git if it wasn't given."""
     if not args.work_tree.is_dir():
         raise CheckpointError(f"working tree {args.work_tree} is missing")
     if args.git_dir is None:
@@ -108,11 +108,6 @@ def find_git_dir(args):
         if result.returncode:
             raise CheckpointError(f"{args.work_tree} is not a Git working tree")
         args.git_dir = Path(os.fsdecode(result.stdout).rstrip("\n")).resolve()
-    # A Git directory inside a synced working tree gets synced too, which can
-    # corrupt it; keeping it outside is the point of --separate-git-dir.
-    if args.git_dir == args.work_tree or args.work_tree in args.git_dir.parents:
-        raise CheckpointError("Git directory is inside the working tree; "
-                              "set it up with git init --separate-git-dir")
 
 
 def read_config():
@@ -449,7 +444,7 @@ def main():
     paths.add_argument("--work-tree", type=Path,
                        help=f"the folder to checkpoint (default: the one recorded in {CONFIG})")
     paths.add_argument("--git-dir", type=Path,
-                       help="its separate Git directory (default: where the working tree's .git file points)")
+                       help="its Git directory (default: the one the working tree's .git refers to)")
 
     checkpoint_parser = commands.add_parser(
         "checkpoint", parents=[paths], help="take a checkpoint now",

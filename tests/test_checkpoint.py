@@ -117,13 +117,18 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1 added", result.stdout)
 
-    def test_git_dir_inside_work_tree_refused(self):
+    def test_ordinary_repository(self):
         plain = Path(self.temp.name) / "plain"
         plain.mkdir()
-        subprocess.check_call(["git", "init", "-q", str(plain)])
+        for command in (["init", "-q", "-b", "main"], ["config", "user.name", "Test User"],
+                        ["config", "user.email", "test@example.invalid"]):
+            subprocess.check_call(["git", "-C", str(plain), *command])
+        (plain / "note.md").write_text("note")
         result = self.cli("checkpoint", "--work-tree", str(plain))
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("inside the working tree", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("1 added", result.stdout)
+        tracked = subprocess.check_output(["git", "-C", str(plain), "ls-files"], text=True)
+        self.assertEqual(tracked, "note.md\n")
 
     def test_checkpoint_uses_config(self):
         self.write_config()

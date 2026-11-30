@@ -1,12 +1,10 @@
 # commonplace
 
-commonplace keeps a revision history of a directory as periodic checkpoints (by
-default, hourly) in a Git repository stored outside the directory. It was
-designed to back up and track changes to my personal knowledge base (a
-collection of Markdown files shared with multiple AI agents via Google Drive),
-but it would work on any sort of directory. Each run checks for changes and, if
-there are any, commits them as a new checkpoint, ensuring that edits can be
-reviewed and bad edits can be reverted.
+commonplace maintains a revision history of a directory by automatically
+recording Git checkpoints at regular intervals (hourly by default), so changes
+can be reviewed and reverted. It was designed to back up and track edits to my
+personal knowledge base (a collection of Markdown files shared with multiple AI
+agents via Google Drive), but works on any directory.
 
 Python 3.9+ and Git; no third-party dependencies. The scheduler is macOS
 launchd.
@@ -14,7 +12,9 @@ launchd.
 ## Quick start
 
 ```sh
-# Once: put the tool on your PATH, review the first snapshot, then schedule it.
+# Once: create the repository, put the tool on your PATH, review the first
+# snapshot, then schedule it.
+git init --separate-git-dir ~/.commonplace/repo.git ~/Cloud/'Google Drive'/Commonplace
 ln -s ~/code/commonplace/commonplace.py ~/.local/bin/commonplace
 commonplace checkpoint --work-tree ~/Cloud/'Google Drive'/Commonplace --dry-run
 commonplace install --work-tree ~/Cloud/'Google Drive'/Commonplace
@@ -35,18 +35,27 @@ Running `commonplace` with no command shows the same report as
 
 These steps happen once.
 
-**1. Create the repository.** The working tree must be a Git working tree whose
-Git directory lives outside it, and a Git identity must be configured (your
-global one is fine). The tool doesn't create the repository. For example:
+**1. Create the repository.** The directory must be the top level of a Git
+working tree, and a Git identity must be configured (your global one is fine).
+The tool doesn't create the repository. Both ordinary repositories and
+repositories with a separate Git directory are supported.
+
+For a directory managed by a cloud sync service, a separate Git directory is
+recommended, to keep the repository's internals and revision history outside
+the synchronized directory. A sync service can copy a repository mid-commit or
+create conflicting copies of its files, corrupting it. And history kept inside
+the directory is only as safe as the directory: whatever deletes or damages the
+files (a sync error, a careless agent, a compromised account) can take the
+history with it, and anyone the folder is shared with can read every past
+version, including deleted content. Kept outside, the history is an independent
+backup and security checkpoint. For example:
 
 ```sh
 git init --separate-git-dir ~/.commonplace/repo.git ~/Cloud/'Google Drive'/Commonplace
 ```
 
 This leaves a small `.git` file in the working tree pointing to the Git
-directory. The tool finds the Git directory through that file, and refuses an
-ordinary repository whose `.git` folder is inside the working tree, since the
-sync service would sync the repository's internals too.
+directory, which the tool follows to find it.
 
 **2. Link the script onto your `PATH`** as `commonplace` (here `~/.local/bin`):
 
@@ -56,8 +65,9 @@ ln -s ~/code/commonplace/commonplace.py ~/.local/bin/commonplace
 
 The link runs the script with the first `python3` on your `PATH`.
 
-**3. Exclude what you don't want checkpointed.** Edit
-`~/.commonplace/repo.git/info/exclude` to add local-only ignore patterns.
+**3. Exclude what you don't want checkpointed.** Edit `info/exclude` in the
+Git directory (here `~/.commonplace/repo.git/info/exclude`) to add local-only
+ignore patterns.
 Suggested starting point (adjust to your needs):
 
 ```gitignore
@@ -161,8 +171,8 @@ open "$(commonplace worktree)"      # in Finder
 ## Changing or removing the job
 
 - **Checkpoint a different folder:** edit `~/.commonplace/config`. The next run
-  uses it. Each run checks that the working tree's `.git` file still points to
-  the recorded Git directory, so update both together.
+  uses it. Each run checks that the working tree's `.git` still refers to the
+  recorded Git directory, so update both together.
 - **Use a different Python, or after moving this project:** run
   `commonplace uninstall`, then `commonplace install` again (no options needed,
   since the config is kept).
@@ -207,7 +217,7 @@ osascript -e 'display notification "test" with title "Commonplace checkpoint"'
 
 ## Checkpoint behavior
 
-- Uses the existing separate Git directory; no second working copy.
+- Uses the existing Git repository; no second working copy.
 - Commits added, modified and deleted paths using the local Git identity.
 - No commits when there are no changes. No pushes or history pruning.
 - Refuses to run against the wrong repository, detached HEAD, interrupted Git
@@ -272,7 +282,6 @@ cd ~/code/commonplace
 python3 -m unittest discover -s tests -v
 ```
 
-The tests use temporary repositories with separate Git directories and a
-temporary home folder; they never touch a real working tree, config or
-LaunchAgent. Actual launchd execution and folder syncing must be verified on
-macOS.
+The tests use temporary repositories and a temporary home folder; they never
+touch a real working tree, config or LaunchAgent. Actual launchd execution and
+folder syncing must be verified on macOS.
