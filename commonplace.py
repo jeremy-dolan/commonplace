@@ -62,12 +62,20 @@ def stop_git(process):
     # Still not gone (e.g. stuck in an uninterruptible read); stop waiting for it.
 
 
-def git(args, *command, check=True):
+def git(args, *command, check=True, discover=False):
+    """Run Git in the working tree, on the Git directory in args.git_dir.
+
+    Only discover=True lets Git find the repository through the working tree's
+    .git, which is in the synced folder and can change at any time: after
+    verify_repo has checked it, every command names the Git directory itself.
+    """
     # Do not inherit overrides that could direct Git at another repository/index.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     timeout = SLOW_GIT_TIMEOUT if command[0] in SLOW_GIT_COMMANDS else GIT_TIMEOUT
+    git_dir = getattr(args, "git_dir", None)
+    pin = [] if discover or git_dir is None else [f"--git-dir={git_dir}", f"--work-tree={args.work_tree}"]
     process = subprocess.Popen(
-        [args.git, "-C", str(args.work_tree), "-c", "core.hooksPath=/dev/null",
+        [args.git, *pin, "-C", str(args.work_tree), "-c", "core.hooksPath=/dev/null",
          "--no-optional-locks", *command],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         start_new_session=True,  # its own process group, so stop_git can signal its helpers too
@@ -106,7 +114,7 @@ def find_git_dir(args):
     if not args.work_tree.is_dir():
         raise CheckpointError(f"working tree {args.work_tree} is missing")
     if args.git_dir is None:
-        result = git(args, "rev-parse", "--absolute-git-dir", check=False)
+        result = git(args, "rev-parse", "--absolute-git-dir", check=False, discover=True)
         if result.returncode:
             raise CheckpointError(f"{args.work_tree} is not a Git working tree")
         args.git_dir = Path(os.fsdecode(result.stdout).rstrip("\n")).resolve()
@@ -153,8 +161,12 @@ def resolve_paths(args):
 def verify_repo(args):
     if not args.work_tree.is_dir() or not args.git_dir.is_dir():
         raise CheckpointError("expected working tree or Git directory is missing")
-    actual_tree = Path(os.fsdecode(output(args, "rev-parse", "--show-toplevel")).rstrip("\n")).resolve()
-    actual_git = Path(os.fsdecode(output(args, "rev-parse", "--absolute-git-dir")).rstrip("\n")).resolve()
+    # Check that the working tree's .git still refers to the expected Git
+    # directory. Later commands don't rely on it, but a mismatch means the
+    # configuration or the working tree has changed and needs a look.
+    actual_tree, actual_git = (
+        Path(os.fsdecode(git(args, "rev-parse", option, discover=True).stdout).rstrip("\n")).resolve()
+        for option in ("--show-toplevel", "--absolute-git-dir"))
     if actual_tree != args.work_tree or actual_git != args.git_dir:
         raise CheckpointError("Git repository/working tree does not match configured paths")
     if git(args, "symbolic-ref", "-q", "HEAD", check=False).returncode != 0:

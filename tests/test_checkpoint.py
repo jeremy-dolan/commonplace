@@ -1,5 +1,7 @@
+import contextlib
 import fcntl
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -116,6 +118,32 @@ class CheckpointTests(unittest.TestCase):
         result = self.cli("checkpoint", "--work-tree", str(self.work))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("+new.md (+1)", result.stdout)
+
+    def checkpoint_args(self, **overrides):
+        return types.SimpleNamespace(git="git", work_tree=self.work.resolve(), git_dir=self.repo.resolve(),
+                                     dry_run=False, allow_large_deletions=False, **overrides)
+
+    def test_redirected_git_file_after_verification_is_ignored(self):
+        # The synced .git file changes to point at another repository between
+        # verification and staging; the checkpoint must still go to the verified one.
+        other_tree = Path(self.temp.name) / "other tree"
+        other_tree.mkdir()
+        other = self.repo.parent / "other.git"
+        subprocess.check_call(["git", "init", "-q", "-b", "main", f"--separate-git-dir={other}", str(other_tree)])
+        self.write("new.md", "new")
+        real_status = commonplace.status
+
+        def status_then_redirect(args):
+            (self.work / ".git").write_text(f"gitdir: {other}\n")
+            return real_status(args)
+
+        with mock.patch.object(commonplace, "status", status_then_redirect), \
+                contextlib.redirect_stdout(io.StringIO()):
+            commonplace.checkpoint(self.checkpoint_args())
+        self.assertEqual(subprocess.check_output(["git", "--git-dir", str(self.repo), "log", "-1", "--format=%s"],
+                                                 text=True), "+new.md (+1)\n")
+        self.assertNotEqual(subprocess.run(["git", "--git-dir", str(other), "rev-parse", "-q", "--verify", "HEAD"],
+                                           capture_output=True).returncode, 0)
 
     def test_commits_unsigned_even_if_signing_configured(self):
         # A signing program that always fails: any attempt to sign breaks the commit.
