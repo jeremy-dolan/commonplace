@@ -7,9 +7,16 @@ scheduler is macOS launchd.
 
 ## Setup
 
-Place this project's files in `~/code/commonplace/`. Every command takes
-`--work-tree`, the folder to checkpoint. The examples below assume you have set
-a shell variable to it, e.g.:
+Place this project's files in `~/code/commonplace/` and link the script onto
+your `PATH` (here `~/.local/bin`) as `commonplace-checkpoint`:
+
+```sh
+ln -s ~/code/commonplace/commonplace-checkpoint.py ~/.local/bin/commonplace-checkpoint
+```
+
+The link runs the script with the first `python3` on your `PATH`. Every
+command takes `--work-tree`, the folder to checkpoint. The examples below assume
+you have set a shell variable to it, e.g.:
 
 ```sh
 wt=~/Cloud/'Google Drive'/Commonplace
@@ -43,9 +50,8 @@ versions. Other binary types are not automatically excluded. Review the initial
 snapshot before enabling unattended operation.
 
 ```sh
-cd ~/code/commonplace
-python3 commonplace-checkpoint.py run --work-tree "$wt" --dry-run
-python3 commonplace-checkpoint.py run --work-tree "$wt"
+commonplace-checkpoint run --work-tree "$wt" --dry-run
+commonplace-checkpoint run --work-tree "$wt"
 ```
 
 A dry run lists changes but does not stage or commit them. It still checks
@@ -54,13 +60,11 @@ produce no log output. Running the script with no command only shows help.
 
 ## Install the LaunchAgent
 
-Run from the source directory, using the persistent Python installation you
-want launchd to use. Preview the plist first if you like; `--show` changes
-nothing:
+Preview the plist first if you like; `--show` changes nothing:
 
 ```sh
-python3 commonplace-checkpoint.py install --work-tree "$wt" --show
-python3 commonplace-checkpoint.py install --work-tree "$wt"
+commonplace-checkpoint install --work-tree "$wt" --show
+commonplace-checkpoint install --work-tree "$wt"
 ```
 
 `install` writes
@@ -71,13 +75,23 @@ the job is already installed, and removes the plist again if launchd won't start
 it.
 
 The plist contains absolute paths to Python, this script, the working tree, and
-the Git directory found at install time. Do not move the script or remove that
-Python installation while the job is installed.
+the Git directory found at install time. The script path is the real file, not
+the link. The Python is the one that ran `install`, which through the link is
+the first `python3` on your `PATH` (e.g. Homebrew's). For the job to use a
+different Python, such as Apple's, which Homebrew upgrades don't affect, run
+`install` with it directly:
+
+```sh
+/usr/bin/python3 ~/code/commonplace/commonplace-checkpoint.py install --work-tree "$wt"
+```
+
+Do not move the script or remove that Python installation while the job is
+installed.
 
 Check on it:
 
 ```sh
-python3 commonplace-checkpoint.py status
+commonplace-checkpoint status
 ```
 
 `status` shows whether the job is installed and loaded, its last exit code, the
@@ -95,7 +109,7 @@ tail -f ~/.commonplace/checkpoint.log
 To remove it:
 
 ```sh
-python3 commonplace-checkpoint.py uninstall
+commonplace-checkpoint uninstall
 ```
 
 `uninstall` stops the job with `launchctl bootout` and deletes the plist. It
@@ -152,7 +166,7 @@ initial snapshot without deleting working files (review first).
 If a large deletion is intentional, manually run:
 
 ```sh
-python3 commonplace-checkpoint.py run --work-tree "$wt" --allow-large-deletions
+commonplace-checkpoint run --work-tree "$wt" --allow-large-deletions
 ```
 
 The override applies only to that invocation. If an earlier failure has left
@@ -179,6 +193,7 @@ handling of ambiguous or multi-actor changes. No cloud API is used in V1.
 ## Tests
 
 ```sh
+cd ~/code/commonplace
 python3 -m unittest discover -s tests -v
 ```
 
