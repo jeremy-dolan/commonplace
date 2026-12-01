@@ -17,6 +17,7 @@ import sys
 import time
 import traceback
 from datetime import datetime
+from typing import NamedTuple
 
 LABEL = "net.jeremydolan.commonplace.checkpoint"
 # Everything this tool owns lives here: the config written by install, plus the
@@ -34,7 +35,7 @@ REMIND_AFTER = 24 * 60 * 60  # seconds between "still failing" notifications
 # every changed file, which can be slow if a sync service must download it first.
 GIT_TIMEOUT = 45
 SLOW_GIT_TIMEOUT = 10 * 60
-SLOW_GIT_COMMANDS = ("status", "add", "commit")
+SLOW_GIT_COMMANDS = ("status", "add", "commit", "ls-files", "update-index")
 GIT_STOP_GRACE = 10  # seconds Git gets to exit after SIGTERM before SIGKILL
 SUBJECT_MAX_FILES = 3  # commit subjects name the files when this few changed
 
@@ -65,7 +66,7 @@ def stop_git(process):
     # Still not gone (e.g. stuck in an uninterruptible read); stop waiting for it.
 
 
-def git(args, *command, check=True, discover=False):
+def git(args, *command, check=True, discover=False, input=None):
     """Run Git in the working tree, on the Git directory in args.git_dir.
 
     Only discover=True lets Git find the repository through the working tree's
@@ -77,14 +78,19 @@ def git(args, *command, check=True, discover=False):
     timeout = SLOW_GIT_TIMEOUT if command[0] in SLOW_GIT_COMMANDS else GIT_TIMEOUT
     git_dir = getattr(args, "git_dir", None)
     pin = [] if discover or git_dir is None else [f"--git-dir={git_dir}", f"--work-tree={args.work_tree}"]
+    # With worktree rules off, attributes come from an empty tree instead of the
+    # working tree's .gitattributes (the Git directory's info/attributes still apply).
+    empty_tree = getattr(args, "empty_tree", None)
+    attributes = [f"--attr-source={empty_tree}"] if empty_tree and not discover else []
     process = subprocess.Popen(
-        [args.git, *pin, "-C", str(args.work_tree), "-c", "core.hooksPath=/dev/null",
+        [args.git, *pin, *attributes, "-C", str(args.work_tree), "-c", "core.hooksPath=/dev/null",
          "--no-optional-locks", *command],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=env, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         start_new_session=True,  # its own process group, so stop_git can signal its helpers too
     )
     try:
-        stdout, stderr = process.communicate(timeout=timeout)
+        stdout, stderr = process.communicate(input, timeout=timeout)
     except subprocess.TimeoutExpired:
         stop_git(process)
         raise CheckpointError(f"git {command[0]} took longer than {timeout}s and was stopped; "
@@ -104,12 +110,27 @@ def output(args, *command):
     return git(args, *command).stdout
 
 
-def status(args):
+def status(args, untracked="all"):
     # NUL-delimited paths support spaces, newlines and non-UTF-8 filenames.
     # Disable rename detection so the deletion guard counts actual removed paths.
-    raw = output(args, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+    raw = output(args, "status", "--porcelain=v1", "-z", f"--untracked-files={untracked}", "--no-renames")
     return [(entry[:2].decode("ascii"), os.fsdecode(entry[3:]))
             for entry in raw.split(b"\0") if entry]
+
+
+def changes(args):
+    """Status rows for what a checkpoint would record: tracked changes, plus
+    untracked files as "??" (and a directory holding a Git repository as "dir/").
+
+    With worktree rules off, untracked files are chosen by the Git directory's
+    info/exclude alone; the working tree's .gitignore files are never read.
+    """
+    if args.worktree_rules:
+        return status(args)
+    exclude = args.git_dir / "info" / "exclude"
+    options = [f"--exclude-from={exclude}"] if exclude.is_file() else []  # a missing file is fatal
+    raw = output(args, "ls-files", "-z", "--others", *options)
+    return status(args, "no") + [("??", os.fsdecode(path)) for path in raw.split(b"\0") if path]
 
 
 def find_git_dir(args):
@@ -123,8 +144,14 @@ def find_git_dir(args):
         args.git_dir = Path(os.fsdecode(result.stdout).rstrip("\n")).resolve()
 
 
+class Config(NamedTuple):
+    work_tree: Path
+    git_dir: Path
+    worktree_rules: bool
+
+
 def read_config():
-    """Return (work_tree, git_dir) from the config, or None if there is no config."""
+    """Return the Config, or None if there is no config file."""
     parser = configparser.ConfigParser(interpolation=None)
     try:
         with CONFIG.open() as f:
@@ -135,30 +162,48 @@ def read_config():
         raise CheckpointError(f"cannot read {CONFIG}: {exc}") from exc
     try:
         section = parser["commonplace"]
-        return Path(section["work-tree"]).expanduser().resolve(), Path(section["git-dir"]).expanduser().resolve()
+        work_tree, git_dir = (Path(section[key]).expanduser().resolve() for key in ("work-tree", "git-dir"))
+        return Config(work_tree, git_dir, section.getboolean("worktree-rules", fallback=True))
     except KeyError as exc:
         raise CheckpointError(f"{CONFIG} has no {exc} setting") from exc
+    except ValueError as exc:
+        raise CheckpointError(f"{CONFIG}: worktree-rules must be true or false") from exc
 
 
-def config_text(work_tree, git_dir):
+def config_text(work_tree, git_dir, worktree_rules=True):
     return ("# Written by `commonplace install`. Safe to edit; every command, including\n"
             "# the scheduled checkpoint, reads it each time it runs.\n"
             "[commonplace]\n"
             f"work-tree = {work_tree}\n"
-            f"git-dir = {git_dir}\n")
+            f"git-dir = {git_dir}\n"
+            "# false: don't use .gitignore and .gitattributes files in the working tree;\n"
+            "# only the Git directory's info/exclude and info/attributes decide what is\n"
+            "# checkpointed and how.\n"
+            f"worktree-rules = {'true' if worktree_rules else 'false'}\n")
 
 
 def resolve_paths(args):
-    """Take the working tree and Git directory from the options, else from the config."""
-    if args.work_tree is None:
-        if args.git_dir is not None:
-            raise CheckpointError("--git-dir needs --work-tree")
+    """Take the working tree and Git directory from the options, else from the config.
+
+    If the config turns worktree rules off, they stay off when the configured
+    working tree is named with --work-tree, so a manual checkpoint can't use them.
+    """
+    if args.work_tree is None and args.git_dir is not None:
+        raise CheckpointError("--git-dir needs --work-tree")
+    try:
         config = read_config()
+    except CheckpointError:
+        if args.work_tree is None:
+            raise
+        config = None  # Explicit paths don't need the config.
+    if args.work_tree is None:
         if config is None:
             raise CheckpointError(f"no working tree configured in {CONFIG}; pass --work-tree, "
                                   "or record one with commonplace install --work-tree DIR")
-        args.work_tree, args.git_dir = config
+        args.work_tree, args.git_dir = config.work_tree, config.git_dir
     find_git_dir(args)
+    if config and (args.work_tree, args.git_dir) == (config.work_tree, config.git_dir):
+        args.worktree_rules = args.worktree_rules and config.worktree_rules
 
 
 def verify_repo(args):
@@ -182,6 +227,16 @@ def verify_repo(args):
                    "rebase-apply", "sequencer", "BISECT_LOG"):
         if (args.git_dir / marker).exists():
             raise CheckpointError(f"Git operation in progress ({marker})")
+    if not args.worktree_rules:
+        # info/exclude and info/attributes must be outside the working tree too.
+        if args.git_dir.is_relative_to(args.work_tree):
+            raise CheckpointError("turning worktree rules off needs a Git directory outside the working tree")
+        args.empty_tree = os.fsdecode(output(args, "hash-object", "-t", "tree", "--no-filters",
+                                             "/dev/null")).strip()
+        result = git(args, "rev-parse", "--git-dir", check=False)
+        if result.returncode:
+            raise CheckpointError("turning worktree rules off needs Git 2.41 or later for --attr-source: "
+                                  + os.fsdecode(result.stderr).strip())
 
 
 def check_deletions(args, deleted, tracked):
@@ -247,10 +302,26 @@ def commit_message(staged, lines):
     return ", ".join(parts)
 
 
+def stage(args, rows):
+    if args.worktree_rules:
+        git(args, "add", "-A", "--", ":/")
+        return
+    # git add always applies .gitignore files, so stage the untracked files that
+    # changes() chose with update-index, which applies no ignore rules and takes
+    # the paths literally. --remove skips any that have disappeared since.
+    # Tracked files aren't affected by ignore rules, so add -u is safe for them.
+    # Without a pathspec it covers the whole tree, and unlike ":/" it can't fail
+    # by matching nothing when the index is empty.
+    git(args, "add", "-u")
+    new = b"".join(os.fsencode(path) + b"\0" for xy, path in rows if xy == "??")
+    if new:
+        git(args, "update-index", "--add", "--remove", "-z", "--stdin", input=new)
+
+
 def checkpoint(args):
     """Commit any changes; return a summary of what happened (None for a dry run)."""
     verify_repo(args)
-    rows = status(args)
+    rows = changes(args)
     if any(xy != "??" and xy[0] != " " for xy, _ in rows):
         raise CheckpointError("index already has staged or unmerged changes; resolve them manually")
     if not rows:
@@ -271,8 +342,8 @@ def checkpoint(args):
             print(f"  {xy} {path!r}")
         return None
     try:
-        git(args, "add", "-A", "--", ":/")
-        staged = [(xy, path) for xy, path in status(args) if xy != "??" and xy[0] != " "]
+        stage(args, rows)
+        staged = [(xy, path) for xy, path in status(args, "no") if xy[0] != " "]
         if not staged:
             return "no changes"  # A change may have disappeared since the initial status.
         if any(xy in ("DD", "AU", "UD", "UA", "DU", "AA", "UU") for xy, _ in staged):
@@ -400,13 +471,19 @@ def launch_agent_config():
     }
 
 
+def rules_description(worktree_rules):
+    if not worktree_rules:
+        return "Git directory only (worktree rules off)"
+    return "standard Git, including the working tree's .gitignore and .gitattributes"
+
+
 def install(args):
     if sys.platform != "darwin":
         raise CheckpointError("LaunchAgents are supported only on macOS")
     resolve_paths(args)
     verify_repo(args)
     plist = launch_agent_config()
-    text = config_text(args.work_tree, args.git_dir)
+    text = config_text(args.work_tree, args.git_dir, args.worktree_rules)
     if args.show:
         print(f"# {CONFIG}")
         sys.stdout.write(text)
@@ -432,6 +509,7 @@ def install(args):
     print(f"  config:     {CONFIG}")
     print(f"  work tree:  {args.work_tree}")
     print(f"  Git dir:    {args.git_dir}")
+    print(f"  rules:      {rules_description(args.worktree_rules)}")
     print(f"  plist:      {PLIST}")
     print("  runs:       now, then hourly and at each login")
     print(f"  log:        {LOG}")
@@ -481,7 +559,7 @@ def human_size(kib):
 
 def pending_changes(args):
     """Describe what the next checkpoint would commit, or why it would refuse."""
-    rows = status(args)
+    rows = changes(args)
     counts = {"added": 0, "modified": 0, "deleted": 0}
     for xy, _ in rows:
         if xy == "AD":
@@ -507,9 +585,10 @@ def show_status(args):
         if config is None:
             field("Working tree", "not configured; record one with commonplace install --work-tree DIR")
     if config:
-        work_tree, git_dir = config
+        work_tree, git_dir, worktree_rules = config
         field("Working tree", tilde(work_tree))
         field("Git directory", tilde(git_dir))
+        field("Rules", rules_description(worktree_rules))
 
     loaded, present = job_loaded(), PLIST.exists()
     if loaded and present:
@@ -545,7 +624,8 @@ def show_status(args):
         if config:
             field("Pending changes", "unknown; git not found")
         return
-    repo = argparse.Namespace(git=git_path, work_tree=work_tree, git_dir=git_dir)
+    repo = argparse.Namespace(git=git_path, work_tree=work_tree, git_dir=git_dir,
+                              worktree_rules=worktree_rules)
     try:
         verify_repo(repo)
         field("Pending changes", pending_changes(repo))
@@ -576,7 +656,7 @@ def print_work_tree(args):
     if config is None:
         raise CheckpointError(f"no working tree configured in {CONFIG}; "
                               "record one with commonplace install --work-tree DIR")
-    print(config[0])
+    print(config.work_tree)
 
 
 def is_configured_repo(args):
@@ -585,7 +665,7 @@ def is_configured_repo(args):
         config = read_config()
     except CheckpointError:
         return False
-    return config is None or config == (args.work_tree, args.git_dir)
+    return config is None or (config.work_tree, config.git_dir) == (args.work_tree, args.git_dir)
 
 
 def run(args):
@@ -636,6 +716,11 @@ def main():
                        help=f"the folder to checkpoint (default: the one recorded in {CONFIG})")
     paths.add_argument("--git-dir", type=Path,
                        help="its Git directory (default: the one the working tree's .git refers to)")
+    paths.add_argument("--no-worktree-rules", dest="worktree_rules", action="store_false",
+                       help="don't use .gitignore and .gitattributes files in the working tree; only the "
+                            "Git directory's info/exclude and info/attributes decide what is checkpointed "
+                            "and how. install saves this in the config, so manual checkpoints of that "
+                            "working tree use it too")
 
     checkpoint_parser = commands.add_parser(
         "checkpoint", parents=[paths], help="take a checkpoint now",
