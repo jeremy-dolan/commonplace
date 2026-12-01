@@ -6,18 +6,19 @@ can be reviewed and reverted. It was designed to back up and track edits to my
 personal knowledge base (a collection of Markdown files shared with multiple AI
 agents via Google Drive), but works on any directory.
 
-Python 3.9+ and Git; no third-party dependencies. The scheduler is macOS
-launchd.
+Python 3.9+ and Git (2.41+ to turn off [worktree rules](#worktree-rules)); no
+third-party dependencies. The scheduler is macOS launchd.
 
 ## Quick start
 
 ```sh
 # Once: create the repository, put the tool on your PATH, review the first
 # snapshot, then schedule it.
+mkdir -p -m 700 ~/.commonplace && mkdir -p ~/.local/bin
 git init --separate-git-dir ~/.commonplace/repo.git ~/Cloud/'Google Drive'/Commonplace
 ln -s ~/code/commonplace/commonplace.py ~/.local/bin/commonplace
-commonplace checkpoint --work-tree ~/Cloud/'Google Drive'/Commonplace --dry-run
-commonplace install --work-tree ~/Cloud/'Google Drive'/Commonplace
+commonplace checkpoint --work-tree ~/Cloud/'Google Drive'/Commonplace --no-worktree-rules --dry-run
+commonplace install --work-tree ~/Cloud/'Google Drive'/Commonplace --no-worktree-rules
 
 # Day to day: no options needed.
 commonplace status                  # is it installed and working?
@@ -51,15 +52,20 @@ version, including deleted content. Kept outside, the history is an independent
 backup and security checkpoint. For example:
 
 ```sh
+mkdir -p -m 700 ~/.commonplace
 git init --separate-git-dir ~/.commonplace/repo.git ~/Cloud/'Google Drive'/Commonplace
 ```
 
-This leaves a small `.git` file in the working tree pointing to the Git
-directory, which the tool follows to find it.
+`git init` doesn't create the Git directory's parent, so `mkdir` does, readable
+only by you since the history includes every past version of every file. For
+an existing `~/.commonplace`, run `chmod 700 ~/.commonplace`. The `git init`
+leaves a small `.git` file in the working tree pointing to the Git directory,
+which the tool follows to find it.
 
 **2. Link the script onto your `PATH`** as `commonplace` (here `~/.local/bin`):
 
 ```sh
+mkdir -p ~/.local/bin
 ln -s ~/code/commonplace/commonplace.py ~/.local/bin/commonplace
 ```
 
@@ -81,12 +87,16 @@ These patterns only exclude untracked files. If a PDF is already tracked, it
 will still be checkpointed; removing it from the index does not erase its past
 versions. Other binary types are not automatically excluded.
 
+For a synced or shared folder, use `--no-worktree-rules` in the next two
+steps, so that `info/exclude` is the only source of ignore rules: `.gitignore`
+files in the folder have no effect (see [Worktree rules](#worktree-rules)).
+
 **4. Review the first snapshot.** Until `install` has recorded the working
 tree, commands need `--work-tree`:
 
 ```sh
 wt=~/Cloud/'Google Drive'/Commonplace
-commonplace checkpoint --work-tree "$wt" --dry-run
+commonplace checkpoint --work-tree "$wt" --no-worktree-rules --dry-run
 ```
 
 A dry run lists changes but does not stage or commit them. It still checks
@@ -97,14 +107,14 @@ until the list looks right.
 `--show` changes nothing:
 
 ```sh
-commonplace install --work-tree "$wt" --show
-commonplace install --work-tree "$wt"
+commonplace install --work-tree "$wt" --no-worktree-rules --show
+commonplace install --work-tree "$wt" --no-worktree-rules
 ```
 
 `install` does three things:
 
-- records the working tree and its Git directory in `~/.commonplace/config`,
-  which every command reads from then on;
+- records the working tree, its Git directory and whether worktree rules apply
+  in `~/.commonplace/config`, which every command reads from then on;
 - writes `~/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist`;
 - starts it with `launchctl bootstrap`, so the first checkpoint runs
   immediately. After that it runs hourly and at each login.
@@ -120,7 +130,7 @@ use a different Python, such as Apple's, which Homebrew upgrades don't affect,
 run `install` with it directly:
 
 ```sh
-/usr/bin/python3 ~/code/commonplace/commonplace.py install --work-tree "$wt"
+/usr/bin/python3 ~/code/commonplace/commonplace.py install --work-tree "$wt" --no-worktree-rules
 ```
 
 Do not move the script or remove that Python installation while the job is
@@ -143,6 +153,7 @@ commonplace status
 ```text
 Working tree:    ~/Cloud/Google Drive/Commonplace
 Git directory:   ~/.commonplace/repo.git
+Rules:           Git directory only (worktree rules off)
 LaunchAgent:     loaded; runs hourly and at login
 Last check:      22 seconds ago, no changes
 Pending changes: 2 modified
@@ -156,10 +167,14 @@ Recent commits:
   * e95b318 Change 4 files (+0 ~4 -0) (2 days ago)
 ```
 
-The last check is the most recent checkpoint run, scheduled or manual (dry runs
+The last check is the most recent checkpoint run of the configured working
+tree, scheduled or manual (dry runs and one-off checkpoints of other folders
 don't count). If it failed, status shows the error, how long checkpoints have
-been failing, and where the log is. Pending changes are what the next
-checkpoint would commit.
+been failing, and where the log is. If the job is loaded but nothing has run
+for over three hours, status warns that it may have stopped; that is normal
+just after the Mac wakes from a long sleep, until the next run. Pending changes
+are what the next checkpoint would commit, with a warning if staged changes in
+the index will make it refuse.
 
 Take a checkpoint now, for example before a big reorganization, or preview one:
 
@@ -190,6 +205,8 @@ open "$(commonplace worktree)"      # in Finder
 - **Checkpoint a different folder:** edit `~/.commonplace/config`. The next run
   uses it. Each run checks that the working tree's `.git` still refers to the
   recorded Git directory, so update both together.
+- **Turn worktree rules on or off:** set `worktree-rules` to `true` or `false`
+  in `~/.commonplace/config`. The next run uses it.
 - **Use a different Python, or after moving this project:** run
   `commonplace uninstall`, then `commonplace install` again (no options needed,
   since the config is kept).
@@ -197,11 +214,48 @@ open "$(commonplace worktree)"      # in Finder
   and deletes the plist. It leaves the config, Git history, log and
   notification state in place.
 
+## Worktree rules
+
+By default, checkpoints follow normal Git rules, which include `.gitignore`
+and `.gitattributes` files in the working tree: its worktree rules. In a
+synced or shared folder,
+anyone who can write there can use those files to change the history: a
+`.gitignore` can keep new files out of every checkpoint without any error, and
+a `.gitattributes` can make Git store converted content (different line
+endings or text encoding, or the output of a configured filter) instead of
+the files' actual bytes.
+
+With `--no-worktree-rules` (`worktree-rules = false` in the config), only
+rules kept in the Git directory apply:
+
+- Untracked files are chosen by `info/exclude` alone and staged with
+  `git update-index`, which applies no ignore rules. `.gitignore` files in the
+  folder are checkpointed like any other file, but have no effect.
+- Attributes come only from `info/attributes`; Git is run with
+  `--attr-source` pointing at an empty tree, so `.gitattributes` files in the
+  folder have no effect.
+
+Git never reads those files from the working tree, so there is no check that
+could be raced: adding one just before a checkpoint and removing it just after
+changes nothing. A global ignore file (`core.excludesFile`) is not used either,
+so put every exclusion in `info/exclude`. Other global Git configuration, such
+as `core.attributesFile` or `core.autocrlf`, still applies.
+
+`install` saves the setting in the config, and a manual checkpoint of that
+working tree keeps worktree rules off even without the option, so it records
+the same files the scheduled job does.
+
+Turning worktree rules off needs a Git directory outside the working tree
+(otherwise its rules would be in the folder too) and Git 2.41 or later. It
+doesn't make the folder trustworthy: anyone who can write there can still
+change or delete files, and checkpoints faithfully record that. What it
+removes is their ability to change *what is recorded*.
+
 ## Where things live
 
 | Path | What |
 | --- | --- |
-| `~/.commonplace/config` | Working tree and Git directory, written by `install`; safe to edit |
+| `~/.commonplace/config` | Working tree, Git directory and rules setting, written by `install`; safe to edit |
 | `~/.commonplace/checkpoint.log` | Output of scheduled runs (append-only, not rotated) |
 | `~/.commonplace/checkpoint-state.json` | Failure-notification state |
 | `~/.commonplace/last-check.json` | When the last checkpoint ran and how it went, for `status` |
@@ -219,7 +273,8 @@ The LaunchAgent runs the script with `--notify`, so a failing scheduled
 checkpoint doesn't go unnoticed. It shows a macOS notification when checkpoints
 start failing, once a day while they keep failing, and once when they recover.
 Successful runs stay silent. Manual runs don't notify unless you pass `--notify`
-to `checkpoint`, because their errors already appear in the terminal.
+to `checkpoint`, because their errors already appear in the terminal. Dry runs
+and checkpoints of folders other than the configured one never notify.
 
 `~/.commonplace/checkpoint-state.json` records whether the last result was a
 failure and when you were last notified. Deleting it is safe; the next failure
@@ -245,6 +300,9 @@ osascript -e 'display notification "test" with title "Commonplace checkpoint"'
 - No commits when there are no changes. No pushes or history pruning.
 - Refuses to run against the wrong repository, detached HEAD, interrupted Git
   operations, or an index with pre-existing staged or unmerged changes.
+- Refuses an untracked Git repository nested inside the working tree, which
+  Git would record as a single commit ID rather than its files. Remove its
+  `.git` or exclude the folder in `info/exclude`.
 - Uses an advisory lock outside the working tree to prevent overlapping script
   invocations. This lock does not coordinate with manual Git commands.
 - Refuses deletion of all tracked paths, or deletion of at least 10 paths and
@@ -287,13 +345,37 @@ Polling records observed snapshots, not every individual edit. A sync service
 can still be syncing during a checkpoint, and there is no transactional
 guarantee across files. Concurrent manual Git operations are not safe: run
 `commonplace uninstall` before doing manual index, branch or working-tree
-operations, and `commonplace install` afterwards. Git operations may have
-external side effects if user-configured filters are present.
+operations, and `commonplace install` afterwards. Git configuration and
+attributes can change what is actually stored, such as line endings or the
+output of clean filters, and filters you have configured may have external
+side effects. Unless [worktree rules](#worktree-rules) are off, the working
+tree's `.gitattributes` can select them.
 
 The local repository protects against deletion from the synced folder but not
 disk failure or laptop loss. Back up `~/.commonplace/repo.git` independently
 (e.g. encrypted Time Machine). Deleted personal information remains in Git
 history. The log is append-only and not rotated automatically.
+
+To check the repository's integrity, for example before relying on a backup
+(no output means no problems):
+
+```sh
+git --git-dir ~/.commonplace/repo.git fsck --full --no-dangling
+```
+
+(`--no-dangling` hides harmless leftovers, such as content staged but never
+committed, which Git's housekeeping eventually removes.)
+
+To copy the whole history into a single file, for an off-machine backup, and
+restore it with `git clone`:
+
+```sh
+git --git-dir ~/.commonplace/repo.git bundle create ~/commonplace.bundle --all
+git clone ~/commonplace.bundle restored
+```
+
+A bundle contains every past version, including deleted content, so store it
+as carefully as the repository itself.
 
 V2: Drive API / Activity API attribution, content/version validation, and
 handling of ambiguous or multi-actor changes. No cloud API is used in V1.

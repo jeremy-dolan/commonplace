@@ -1,5 +1,7 @@
+import contextlib
 import fcntl
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,8 @@ import types
 import unittest
 from unittest import mock
 
+# "Last check" for a run moments ago; a slow machine can take a few seconds.
+RECENT = r"Last check: +(just now|[0-9]+ seconds? ago), "
 SCRIPT = Path(__file__).resolve().parents[1] / "commonplace.py"
 _spec = importlib.util.spec_from_file_location("commonplace", SCRIPT)
 commonplace = importlib.util.module_from_spec(_spec)
@@ -56,9 +60,10 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if ok else 1, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
-    def write_config(self, git_dir=None):
+    def write_config(self, git_dir=None, worktree_rules=True):
         self.tool_dir.mkdir(exist_ok=True)
-        (self.tool_dir / "config").write_text(commonplace.config_text(self.work, git_dir or self.repo))
+        (self.tool_dir / "config").write_text(
+            commonplace.config_text(self.work, git_dir or self.repo, worktree_rules))
 
     def test_clean_no_commit(self):
         head = self.git("rev-parse", "HEAD")
@@ -98,6 +103,34 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn("already has staged", self.run_checkpoint(ok=False))
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "README.md")
 
+    def test_nested_repository_refused_before_staging(self):
+        nested = self.work / "notes"
+        nested.mkdir()
+        subprocess.check_call(["git", "init", "-q", str(nested)])
+        (nested / "a.md").write_text("a")
+        self.write("new.md", "new")
+        index = (self.repo / "index").read_bytes()
+        for args in (["--dry-run"], ["--no-worktree-rules"], []):
+            output = self.run_checkpoint(*args, ok=False)
+            self.assertIn("Git repository inside the working tree ('notes/')", output)
+        self.assertEqual(index, (self.repo / "index").read_bytes())
+        # Once excluded, the rest is checkpointed.
+        with (self.repo / "info/exclude").open("a") as f:
+            f.write("\n/notes/\n")
+        self.assertIn("+new.md (+1)", self.run_checkpoint())
+
+    def test_missing_identity_refused_before_staging(self):
+        self.git("config", "--unset", "user.email")
+        self.git("config", "user.useConfigOnly", "true")
+        self.write("new.md", "new")
+        index = (self.repo / "index").read_bytes()
+        output = self.run_checkpoint(ok=False)
+        self.assertIn("no usable Git identity (fatal: no email was given", output)
+        self.assertNotIn("staging may have occurred", output)
+        self.assertEqual(index, (self.repo / "index").read_bytes())
+        self.git("config", "user.email", "test@example.invalid")
+        self.assertIn("+new.md (+1)", self.run_checkpoint())
+
     def test_all_deletions_refused_and_override(self):
         for p in self.work.glob("*.md"):
             p.unlink()
@@ -116,6 +149,99 @@ class CheckpointTests(unittest.TestCase):
         result = self.cli("checkpoint", "--work-tree", str(self.work))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("+new.md (+1)", result.stdout)
+
+    def checkpoint_args(self, **overrides):
+        return types.SimpleNamespace(**{
+            "git": "git", "work_tree": self.work.resolve(), "git_dir": self.repo.resolve(), "dry_run": False,
+            "allow_large_deletions": False, "worktree_rules": True, **overrides})
+
+    def committed(self, path):
+        return subprocess.check_output(["git", "--git-dir", str(self.repo), "show", f"HEAD:{path}"])
+
+    def test_no_worktree_rules_skips_gitignore(self):
+        self.write(".gitignore", "*.md\n")
+        with (self.repo / "info/exclude").open("a") as f:
+            f.write("\n*.pdf\n")
+        for name in ("new.md", "star*[x].md", "line\nbreak.md", "-dash.md", "skip.pdf"):
+            self.write(name, "new")
+        self.assertNotIn("new.md", self.run_checkpoint("--dry-run"))  # standard rules hide it
+        self.assertIn("new.md", self.run_checkpoint("--dry-run", "--no-worktree-rules"))
+        self.run_checkpoint("--no-worktree-rules")
+        self.assertEqual(self.git("ls-files", "-z").rstrip("\0").split("\0"),
+                         ["-dash.md", ".gitignore", "README.md", "keep.md", "line\nbreak.md", "new.md", "star*[x].md"])
+        self.assertEqual(self.git("status", "--porcelain", "--ignored"), "!! skip.pdf")
+
+    def test_no_worktree_rules_skips_gitattributes(self):
+        self.write(".gitattributes", "* text eol=lf\n")
+        (self.repo / "info/attributes").write_text("lf.txt text eol=lf\n")
+        (self.work / "crlf.txt").write_bytes(b"a\r\nb\r\n")
+        (self.work / "lf.txt").write_bytes(b"a\r\nb\r\n")
+        self.run_checkpoint("--no-worktree-rules")
+        self.assertEqual(self.committed("crlf.txt"), b"a\r\nb\r\n")
+        self.assertEqual(self.committed("lf.txt"), b"a\nb\n")  # info/attributes still applies
+
+    def test_no_worktree_rules_skips_vanished_files(self):
+        self.write("new.md", "new")
+        args = self.checkpoint_args(worktree_rules=False)
+        commonplace.verify_repo(args)
+        commonplace.stage(args, [("??", "gone.md"), ("??", "new.md")])
+        self.assertEqual(self.git("diff", "--cached", "--name-status"), "A\tnew.md")
+
+    def test_no_worktree_rules_needs_external_git_dir(self):
+        plain = self.make_ordinary_repo("plain")
+        result = self.cli("checkpoint", "--work-tree", str(plain), "--no-worktree-rules")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("needs a Git directory outside the working tree", result.stderr)
+
+    def test_no_worktree_rules_on_unborn_branch(self):
+        self.git("update-ref", "-d", "refs/heads/main")
+        self.git("read-tree", "--empty")
+        self.assertIn("+README.md (+1), +keep.md (+1)", self.run_checkpoint("--no-worktree-rules"))
+
+    def test_configured_worktree_rules_off_applies_to_every_run(self):
+        self.write_config(worktree_rules=False)
+        self.write(".gitignore", "*.md\n")
+        self.write("a.md", "a")
+        self.assertIn("Pending changes: 2 added", self.cli("status").stdout)
+        self.assertEqual(self.cli("checkpoint").returncode, 0)
+        self.assertIn("a.md", self.git("ls-files"))
+        # Named explicitly, the configured working tree still uses its rules.
+        self.write("b.md", "b")
+        self.run_checkpoint()
+        self.assertIn("b.md", self.git("ls-files"))
+        status = self.cli("status").stdout
+        self.assertIn("Rules:           Git directory only (worktree rules off)", status)
+
+    def test_config_rules_setting(self):
+        self.write_config()
+        self.assertIn("Rules:           standard Git", self.cli("status").stdout)
+        config = self.tool_dir / "config"
+        config.write_text(config.read_text().replace("worktree-rules = true", "worktree-rules = maybe"))
+        result = self.cli("checkpoint")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("worktree-rules must be true or false", result.stderr)
+
+    def test_redirected_git_file_after_verification_is_ignored(self):
+        # The synced .git file changes to point at another repository between
+        # verification and staging; the checkpoint must still go to the verified one.
+        other_tree = Path(self.temp.name) / "other tree"
+        other_tree.mkdir()
+        other = self.repo.parent / "other.git"
+        subprocess.check_call(["git", "init", "-q", "-b", "main", f"--separate-git-dir={other}", str(other_tree)])
+        self.write("new.md", "new")
+        real_status = commonplace.status
+
+        def status_then_redirect(*args):
+            (self.work / ".git").write_text(f"gitdir: {other}\n")
+            return real_status(*args)
+
+        with mock.patch.object(commonplace, "status", status_then_redirect), \
+                contextlib.redirect_stdout(io.StringIO()):
+            commonplace.checkpoint(self.checkpoint_args())
+        self.assertEqual(subprocess.check_output(["git", "--git-dir", str(self.repo), "log", "-1", "--format=%s"],
+                                                 text=True), "+new.md (+1)\n")
+        self.assertNotEqual(subprocess.run(["git", "--git-dir", str(other), "rev-parse", "-q", "--verify", "HEAD"],
+                                           capture_output=True).returncode, 0)
 
     def test_commits_unsigned_even_if_signing_configured(self):
         # A signing program that always fails: any attempt to sign breaks the commit.
@@ -146,11 +272,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(message(many, {}), "Change 4 files (+1 ~2 -1)")
 
     def test_ordinary_repository(self):
-        plain = Path(self.temp.name) / "plain"
-        plain.mkdir()
-        for command in (["init", "-q", "-b", "main"], ["config", "user.name", "Test User"],
-                        ["config", "user.email", "test@example.invalid"]):
-            subprocess.check_call(["git", "-C", str(plain), *command])
+        plain = self.make_ordinary_repo("plain")
         (plain / "note.md").write_text("note")
         result = self.cli("checkpoint", "--work-tree", str(plain))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -206,7 +328,10 @@ class CheckpointTests(unittest.TestCase):
         config_part, plist_part = result.stdout.split("<?xml", 1)
         self.assertIn(f"work-tree = {self.work.resolve()}", config_part)
         self.assertIn(f"git-dir = {self.repo.resolve()}", config_part)
-        plist = plistlib.loads(("<?xml" + plist_part).encode())
+        self.assertIn("worktree-rules = true", config_part)
+        result = self.cli("install", "--show", "--work-tree", str(self.work), "--no-worktree-rules")
+        self.assertIn("worktree-rules = false", result.stdout)
+        plist =plistlib.loads(("<?xml" + plist_part).encode())
         self.assertEqual(plist["ProgramArguments"][2:], ["checkpoint", "--notify"])
         self.assertEqual(plist["StartInterval"], 3600)
         self.assertEqual(plist["StandardOutPath"], str(self.tool_dir / "checkpoint.log"))
@@ -233,24 +358,83 @@ class CheckpointTests(unittest.TestCase):
         self.write("new.md", "new")
         self.assertEqual(self.cli("checkpoint").returncode, 0)
         result = self.cli("status")
-        self.assertRegex(result.stdout, r"Last check: +just now, committed [0-9a-f]+ \(1 added, 0 modified, 0 deleted\)")
+        self.assertRegex(result.stdout, RECENT + r"committed [0-9a-f]+ \(1 added, 0 modified, 0 deleted\)")
         self.write("README.md", "changed")
         self.write("other.md", "new")
         (self.work / "keep.md").unlink()
         self.assertIn("Pending changes: 1 added, 1 modified, 1 deleted", self.cli("status").stdout)
+
+    def test_status_counts_each_change_once_and_flags_staged(self):
+        self.write_config()
+        self.write("new.md", "new")
+        self.git("add", "new.md")
+        (self.work / "new.md").unlink()  # "AD": staged as new, then deleted
+        self.write("README.md", "changed")
+        self.assertIn("Pending changes: 1 modified; the index has staged changes, so checkpoints will refuse",
+                      self.cli("status").stdout)
+
+    def status_with_last_check(self, age, loaded=True):
+        self.write_config()
+        self.tool_dir.mkdir(exist_ok=True)
+        last_check = self.tool_dir / "last-check.json"
+        commonplace.record_check(last_check, None, "no changes", now=time.time() - age)
+        plist = self.home / "agent.plist"
+        plist.touch()
+        out = io.StringIO()
+        with mock.patch.multiple(commonplace, CONFIG=self.tool_dir / "config", LAST_CHECK=last_check,
+                                 PLIST=plist, job_loaded=lambda: loaded), contextlib.redirect_stdout(out):
+            commonplace.show_status(None)
+        return out.getvalue()
+
+    def test_status_warns_when_checks_stop(self):
+        self.assertNotIn("WARNING", self.status_with_last_check(2 * 3600))
+        self.assertIn("WARNING: no check in over 3 hours", self.status_with_last_check(4 * 3600))
+        # Not loaded: the LaunchAgent line already says why nothing runs.
+        self.assertNotIn("WARNING", self.status_with_last_check(4 * 3600, loaded=False))
 
     def test_status_shows_failure(self):
         self.write_config()
         self.git("checkout", "-q", "--detach")
         self.assertEqual(self.cli("checkpoint").returncode, 1)
         result = self.cli("status")
-        self.assertIn("Last check:      just now, failed\n", result.stdout)
+        self.assertRegex(result.stdout, RECENT + "failed\n")
         self.assertIn("HEAD is detached", result.stdout)
         self.assertIn("Log:", result.stdout)
 
     def test_dry_run_not_recorded(self):
         self.run_checkpoint("--dry-run")
         self.assertFalse((self.tool_dir / "last-check.json").exists())
+
+    def test_dry_run_leaves_notification_state(self):
+        # A successful dry run must not announce that failing checkpoints recovered.
+        self.tool_dir.mkdir()
+        state = self.tool_dir / "checkpoint-state.json"
+        state.write_text(json.dumps({"failing": True, "since": 0, "notified": time.time()}))
+        before = state.read_text()
+        self.run_checkpoint("--dry-run", "--notify")
+        self.assertEqual(state.read_text(), before)
+
+    def make_ordinary_repo(self, name):
+        path = Path(self.temp.name) / name
+        path.mkdir()
+        for command in (["init", "-q", "-b", "main"], ["config", "user.name", "Test User"],
+                        ["config", "user.email", "test@example.invalid"]):
+            subprocess.check_call(["git", "-C", str(path), *command])
+        return path
+
+    def test_only_configured_repo_is_recorded(self):
+        self.write_config()
+        self.git("checkout", "-q", "--detach")
+        self.assertEqual(self.cli("checkpoint").returncode, 1)
+        other = self.make_ordinary_repo("other")
+        (other / "note.md").write_text("note")
+        result = self.cli("checkpoint", "--work-tree", str(other))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(self.cli("status").stdout, RECENT + "failed\n")
+        # Naming the configured repository explicitly still records it.
+        self.git("checkout", "-q", "main")
+        self.run_checkpoint()
+        self.assertRegex(self.cli("status").stdout, RECENT + "no changes")
 
     def test_record_check_tracks_failing_since(self):
         path = Path(self.temp.name) / "last-check.json"
