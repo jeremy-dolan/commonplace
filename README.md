@@ -14,6 +14,7 @@ third-party dependencies. The scheduler is macOS launchd.
 ```sh
 # Once: create the repository, put the tool on your PATH, review the first
 # snapshot, then schedule it.
+mkdir -p -m 700 ~/.commonplace && mkdir -p ~/.local/bin
 git init --separate-git-dir ~/.commonplace/repo.git ~/Cloud/'Google Drive'/Commonplace
 ln -s ~/code/commonplace/commonplace.py ~/.local/bin/commonplace
 commonplace checkpoint --work-tree ~/Cloud/'Google Drive'/Commonplace --no-worktree-rules --dry-run
@@ -51,15 +52,20 @@ version, including deleted content. Kept outside, the history is an independent
 backup and security checkpoint. For example:
 
 ```sh
+mkdir -p -m 700 ~/.commonplace
 git init --separate-git-dir ~/.commonplace/repo.git ~/Cloud/'Google Drive'/Commonplace
 ```
 
-This leaves a small `.git` file in the working tree pointing to the Git
-directory, which the tool follows to find it.
+`git init` doesn't create the Git directory's parent, so `mkdir` does, readable
+only by you since the history includes every past version of every file. For
+an existing `~/.commonplace`, run `chmod 700 ~/.commonplace`. The `git init`
+leaves a small `.git` file in the working tree pointing to the Git directory,
+which the tool follows to find it.
 
 **2. Link the script onto your `PATH`** as `commonplace` (here `~/.local/bin`):
 
 ```sh
+mkdir -p ~/.local/bin
 ln -s ~/code/commonplace/commonplace.py ~/.local/bin/commonplace
 ```
 
@@ -349,6 +355,27 @@ The local repository protects against deletion from the synced folder but not
 disk failure or laptop loss. Back up `~/.commonplace/repo.git` independently
 (e.g. encrypted Time Machine). Deleted personal information remains in Git
 history. The log is append-only and not rotated automatically.
+
+To check the repository's integrity, for example before relying on a backup
+(no output means no problems):
+
+```sh
+git --git-dir ~/.commonplace/repo.git fsck --full --no-dangling
+```
+
+(`--no-dangling` hides harmless leftovers, such as content staged but never
+committed, which Git's housekeeping eventually removes.)
+
+To copy the whole history into a single file, for an off-machine backup, and
+restore it with `git clone`:
+
+```sh
+git --git-dir ~/.commonplace/repo.git bundle create ~/commonplace.bundle --all
+git clone ~/commonplace.bundle restored
+```
+
+A bundle contains every past version, including deleted content, so store it
+as carefully as the repository itself.
 
 V2: Drive API / Activity API attribution, content/version validation, and
 handling of ambiguous or multi-actor changes. No cloud API is used in V1.
