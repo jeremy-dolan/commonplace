@@ -21,7 +21,8 @@ from typing import NamedTuple
 
 LABEL = "net.jeremydolan.commonplace.checkpoint"
 # Everything this tool owns lives here: the config written by install, plus the
-# lock, log and notification state used by checkpoints.
+# lock, log and notification state used by checkpoints. Created readable only by
+# the user, since it usually holds the Git directory too.
 HOME_DIR = Path.home() / ".commonplace"
 CONFIG = HOME_DIR / "config"
 LOCK = HOME_DIR / "checkpoint.lock"
@@ -381,6 +382,14 @@ def notify(message):
     return True
 
 
+def timestamp(value, default=None):
+    """value if it is a usable Unix time, else default. The state files are
+    JSON that anyone can edit, so their fields can't be trusted to be numbers."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 2 ** 33:
+        return value
+    return default
+
+
 def track_failures(state_path, error, *, send=notify, now=None):
     """Notify when checkpoints start failing, once a day while they keep failing,
     and when they recover. Clean runs that were already working stay silent."""
@@ -401,9 +410,9 @@ def track_failures(state_path, error, *, send=notify, now=None):
         message = "Checkpoints are working again."
         new_state = {"failing": False}
     else:
-        if failing and now - state.get("notified", 0) < REMIND_AFTER:
+        if failing and now - timestamp(state.get("notified"), 0) < REMIND_AFTER:
             return
-        since = state.get("since", now) if failing else now
+        since = timestamp(state.get("since"), now) if failing else now
         if failing:
             started = datetime.fromtimestamp(since).strftime("%b %-d %H:%M")
             message = f"Still failing (since {started}): {error}"
@@ -436,10 +445,10 @@ def record_check(path, error, result, *, now=None):
         record = {"time": now, "ok": True, "result": result}
     else:
         previous = read_json(path)
-        since = previous.get("failing_since", now) if previous.get("ok") is False else now
+        since = timestamp(previous.get("failing_since"), now) if previous.get("ok") is False else now
         record = {"time": now, "ok": False, "result": str(error), "failing_since": since}
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(record) + "\n")
         tmp.replace(path)
@@ -493,7 +502,7 @@ def install(args):
     if PLIST.exists() or job_loaded():
         raise CheckpointError(f"{LABEL} is already installed; run uninstall first")
     # Write the config before starting the job: its first run happens immediately.
-    HOME_DIR.mkdir(parents=True, exist_ok=True)
+    HOME_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = CONFIG.with_name(CONFIG.name + ".tmp")
     tmp.write_text(text)
     tmp.replace(CONFIG)
@@ -601,21 +610,22 @@ def show_status(args):
         field("LaunchAgent", "not installed")
 
     last = read_json(LAST_CHECK)
-    if "time" not in last:
+    checked = timestamp(last.get("time"))
+    if checked is None:
         field("Last check", "none recorded yet")
-    elif last.get("ok"):
-        field("Last check", f"{ago(time.time() - last['time'])}, {last.get('result')}")
+    elif last.get("ok") is True:
+        field("Last check", f"{ago(time.time() - checked)}, {last.get('result')}")
     else:
-        since = last.get("failing_since", last["time"])
+        since = timestamp(last.get("failing_since"), checked)
         failing = (f" (failing since {datetime.fromtimestamp(since).strftime('%b %-d %H:%M')})"
-                   if since < last["time"] else "")
-        field("Last check", f"{ago(time.time() - last['time'])}, failed{failing}")
+                   if since < checked else "")
+        field("Last check", f"{ago(time.time() - checked)}, failed{failing}")
         field("", last.get("result"))
         field("Log", tilde(LOG))
     # The job records every run, even with no changes, so an old record means it
     # isn't running. launchd skips runs while the Mac sleeps and catches up on
     # wake, so a long sleep can explain it until the next run.
-    if loaded and "time" in last and time.time() - last["time"] > STALE_AFTER:
+    if loaded and checked is not None and time.time() - checked > STALE_AFTER:
         field("", f"WARNING: no check in over {STALE_AFTER // 3600} hours; the job may have "
                   "stopped running (normal just after the Mac wakes from a long sleep)")
 
@@ -679,7 +689,7 @@ def run(args):
             resolve_paths(args)
             if not args.git_dir.is_dir():
                 raise CheckpointError("Git directory is missing")
-            HOME_DIR.mkdir(parents=True, exist_ok=True)
+            HOME_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
             lock = stack.enter_context(LOCK.open("a"))
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

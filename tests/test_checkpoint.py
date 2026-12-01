@@ -21,6 +21,22 @@ _spec = importlib.util.spec_from_file_location("commonplace", SCRIPT)
 commonplace = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(commonplace)
 
+# Runs the script as the CLI does, but launchd is the real one for the whole
+# login session, whatever HOME is: report the job as not loaded, and fail any
+# other launchctl call rather than touch the user's real LaunchAgent.
+CLI_WITHOUT_LAUNCHD = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("commonplace", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+def launchctl(*command):
+    raise RuntimeError(f"tests must not run launchctl {command}")
+module.launchctl = launchctl
+module.job_loaded = lambda: False
+sys.argv = sys.argv[1:]
+sys.exit(module.main())
+"""
+
 
 class CheckpointTests(unittest.TestCase):
     def setUp(self):
@@ -52,7 +68,8 @@ class CheckpointTests(unittest.TestCase):
         (self.work / path).write_text(content)
 
     def cli(self, *args):
-        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
+        return subprocess.run([sys.executable, "-c", CLI_WITHOUT_LAUNCHD, str(SCRIPT), *args],
+                              capture_output=True, text=True,
                               env={**os.environ, "HOME": str(self.home)})
 
     def run_checkpoint(self, *args, ok=True):
@@ -347,6 +364,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn(f"Working tree:    {self.work.resolve()}", result.stdout)
         self.assertIn(f"Git directory:   {self.repo.resolve()}", result.stdout)
         self.assertIn("Last check:      none recorded yet", result.stdout)
+        self.assertIn("LaunchAgent:     not installed", result.stdout)
         self.assertIn("Pending changes: none", result.stdout)
         self.assertIn("Repository size: ", result.stdout)
         self.assertIn("Recent commits:\n  * ", result.stdout)
@@ -400,6 +418,27 @@ class CheckpointTests(unittest.TestCase):
         self.assertRegex(result.stdout, RECENT + "failed\n")
         self.assertIn("HEAD is detached", result.stdout)
         self.assertIn("Log:", result.stdout)
+
+    def test_tool_dir_created_private(self):
+        self.write("new.md", "new")
+        self.run_checkpoint()
+        self.assertEqual(self.tool_dir.stat().st_mode & 0o777, 0o700)
+
+    def test_status_survives_malformed_last_check(self):
+        self.write_config()
+        last_check = self.tool_dir / "last-check.json"
+        last_check.write_text(json.dumps({"time": "soon", "ok": True}))
+        result = self.cli("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Last check:      none recorded yet", result.stdout)
+        last_check.write_text(json.dumps({"time": time.time(), "ok": False, "result": "boom",
+                                          "failing_since": [1]}))
+        result = self.cli("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, RECENT + "failed\n")
+        # A failure after the malformed record starts counting afresh.
+        commonplace.record_check(last_check, RuntimeError("again"), None, now=500)
+        self.assertEqual(json.loads(last_check.read_text())["failing_since"], 500)
 
     def test_dry_run_not_recorded(self):
         self.run_checkpoint("--dry-run")
@@ -535,6 +574,12 @@ class FailureNotificationTests(unittest.TestCase):
         self.run_at(1, "boom")
         self.assertEqual(len(self.sent), 2)
         self.assertFalse(self.state.exists())
+
+    def test_malformed_state_fields_ignored(self):
+        self.state.write_text(json.dumps({"failing": True, "since": "x", "notified": True}))
+        self.run_at(30, "boom")
+        self.assertIn("Still failing", self.sent[0])
+        self.assertEqual(json.loads(self.state.read_text())["since"], 30 * 3600)
 
     def test_corrupt_state_treated_as_working(self):
         self.state.write_text("not json")
