@@ -204,6 +204,10 @@ open "$(commonplace worktree)"      # in Finder
 
 ## Changing or removing the job
 
+The config holds three settings in `[commonplace]`: `work-tree`, `git-dir` and
+`rules-from`. Every command refuses a config with any other setting or
+section, so a misspelled one can't silently fall back to its default.
+
 - **Checkpoint a different folder:** edit `~/.commonplace/config`. The next run
   uses it. Each run checks that the working tree's `.git` still refers to the
   recorded Git directory, so update both together.

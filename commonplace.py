@@ -43,6 +43,7 @@ SUBJECT_MAX_FILES = 3  # commit subjects name the files when this few changed
 # The config's rules-from values: where .gitignore/.gitattributes-style rules come from.
 RULES_FROM_GIT_DIR = "git-dir-only"
 RULES_FROM_BOTH = "git-dir-and-worktree"
+CONFIG_KEYS = ("work-tree", "git-dir", "rules-from")
 
 
 class CheckpointError(Exception):
@@ -165,6 +166,14 @@ def read_config():
         return None
     except (OSError, configparser.Error) as exc:
         raise CheckpointError(f"cannot read {CONFIG}: {exc}") from exc
+    # Refuse anything unrecognized rather than ignore it: a misspelled or renamed
+    # setting would otherwise fall back to its default without a word.
+    unknown = [f"[{name}]" for name in parser.sections() if name != "commonplace"]
+    if parser.has_section("commonplace"):
+        unknown += sorted(set(parser["commonplace"]) - set(CONFIG_KEYS))
+    if unknown:
+        raise CheckpointError(f"{CONFIG}: unknown {', '.join(unknown)}; "
+                              f"the settings are {', '.join(CONFIG_KEYS)} in [commonplace]")
     try:
         section = parser["commonplace"]
         work_tree, git_dir = (Path(section[key]).expanduser().resolve() for key in ("work-tree", "git-dir"))
@@ -673,7 +682,7 @@ def show_status(args):
         config = read_config()
     except CheckpointError as exc:
         config = None
-        field("Working tree", exc)
+        field("Working tree", *message_lines(exc))
     else:
         if config is None:
             field("Working tree", "not configured; record one with commonplace install --work-tree DIR")

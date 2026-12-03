@@ -271,6 +271,26 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("rules-from must be git-dir-only or git-dir-and-worktree", result.stderr)
 
+    def test_unknown_config_settings_refused(self):
+        # A renamed or misspelled setting must not silently fall back to the default.
+        self.write_config(rules_from_worktree=False)
+        config = self.tool_dir / "config"
+        text = config.read_text()
+        for broken, named in [
+            (text.replace("rules-from = git-dir-only", "worktree-rules = false"), "unknown worktree-rules"),
+            (text.replace("rules-from", "rules-form"), "unknown rules-form"),
+            (text + "[extra]\nx = 1\n", "unknown [extra]"),
+        ]:
+            with self.subTest(named=named):
+                config.write_text(broken)
+                result = self.cli("checkpoint")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(named + "; the settings are work-tree, git-dir, rules-from in [commonplace]",
+                              result.stderr)
+                self.assertIn(named, self.cli("status").stdout)
+        config.write_text(text)
+        self.assertEqual(self.cli("checkpoint").returncode, 0)
+
     def test_redirected_git_file_after_verification_is_ignored(self):
         # The synced .git file changes to point at another repository between
         # verification and staging; the checkpoint must still go to the verified one.
