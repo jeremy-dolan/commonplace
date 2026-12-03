@@ -955,10 +955,11 @@ def main():
                     "The config, Git history, log and notification state are kept.")
 
     commands.add_parser(
-        "status", help="show whether the LaunchAgent is installed and working",
-        description="Report the working tree and Git directory, the LaunchAgent's state, "
-                    "the last check and its result, pending changes, the repository's size "
-                    "and the most recent commits.")
+        "status", help="show config, schedule, last check, pending changes and commits",
+        description="Report the working tree, its Git directory and where rules come from; the "
+                    "LaunchAgent's schedule and runs, as launchd has them; the last check and its "
+                    "result; what the next checkpoint would commit; the repository's size; and the "
+                    "most recent commits. Running commonplace with no command shows the same.")
 
     commands.add_parser(
         "worktree", help="print the configured working tree",
