@@ -17,7 +17,6 @@ import subprocess
 import sys
 import time
 import traceback
-from collections import Counter
 from datetime import datetime
 from typing import NamedTuple
 
@@ -283,15 +282,26 @@ def check_deletions(args, deleted, tracked, count_moved):
     log("WARNING: " + message + " (explicit override)", error=True)
 
 
-def matched(removed, added):
-    """How many removed object IDs reappear among the added ones, each used once."""
-    return sum((Counter(removed) & Counter(added)).values())
+def pair_moves(removed, added):
+    """Pair removed paths with added paths of the same content, each used once,
+    as [(old, new)]. removed maps paths to object IDs; added is (path, ID) pairs.
+    Among added paths with the same content, one with the same name is preferred."""
+    candidates = {}
+    for path, oid in added:
+        candidates.setdefault(oid, []).append(path)
+    pairs = []
+    for old in sorted(removed):
+        paths = candidates.get(removed[old])
+        if paths:
+            name = old.rsplit("/", 1)[-1]
+            new = next((p for p in paths if p.rsplit("/", 1)[-1] == name), paths[0])
+            paths.remove(new)
+            pairs.append((old, new))
+    return pairs
 
 
 def unstaged_moves(args, rows):
-    """Pair deleted tracked files with untracked files of the same content, each
-    used once, as [(old, new)]. Among new files with the same content, one with
-    the same name is preferred."""
+    """Pair deleted tracked files with untracked files of the same content."""
     deleted = {path for xy, path in rows if xy[1] == "D"}
     new = [path for xy, path in rows if xy == "??" and not path.endswith("/")]
     if not deleted or not new:
@@ -313,33 +323,24 @@ def unstaged_moves(args, rows):
     ids = result.stdout.split()
     if result.returncode or len(ids) != len(new):
         return []  # e.g. a file vanished meanwhile; count nothing as moved
-    candidates = {}
-    for path, oid in zip(new, ids):
-        candidates.setdefault(oid, []).append(path)
-    pairs = []
-    for old in sorted(removed):
-        paths = candidates.get(removed[old])
-        if paths:
-            name = old.rsplit("/", 1)[-1]
-            new_path = next((p for p in paths if p.rsplit("/", 1)[-1] == name), paths[0])
-            paths.remove(new_path)
-            pairs.append((old, new_path))
-    return pairs
+    return pair_moves(removed, zip(new, ids))
 
 
 def staged_moves(args):
-    """Count staged deletions whose content is staged at a new path."""
+    """Pair staged deletions with staged additions of the same content. Cheap:
+    Git already has every object ID, so no file is read."""
     raw = output(args, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev")
-    removed, added = [], []
+    removed, added = {}, []
     # Entries are ":oldmode newmode oldid newid status\0path\0".
-    for header in raw.split(b"\0")[0::2]:
+    entries = raw.split(b"\0")
+    for header, path in zip(entries[0::2], entries[1::2]):
         fields = header.split()
         if len(fields) == 5:
             if fields[4] == b"D":
-                removed.append(fields[2])
+                removed[os.fsdecode(path)] = fields[2]
             elif fields[4] == b"A":
-                added.append(fields[3])
-    return matched(removed, added)
+                added.append((os.fsdecode(path), fields[3]))
+    return pair_moves(removed, added)
 
 
 def check_nested_repos(rows):
@@ -373,18 +374,29 @@ def line_counts(args):
     return counts
 
 
-def commit_message(staged, lines):
+def commit_message(staged, lines, moves=()):
     """Describe each file with its line counts when few changed, else count them.
 
     New files are marked +name and removed ones -name, with --stat-like
     insertions and deletions after each, e.g. "+Log.md (+12), Notes.md (+2 -4)".
+    A file moved without edits counts once, as moved: "a.md -> b.md" when it
+    stays in its folder, with full paths when it changes folders.
     """
-    if len(staged) > SUBJECT_MAX_FILES:
-        added = sum(xy[0] == "A" for xy, _ in staged)
-        deleted = sum(xy[0] == "D" for xy, _ in staged)
-        return f"Change {len(staged)} files (+{added} ~{len(staged) - added - deleted} -{deleted})"
+    moved = {path for pair in moves for path in pair}
+    rest = [(xy, path) for xy, path in staged if path not in moved]
+    if len(rest) + len(moves) > SUBJECT_MAX_FILES:
+        added = sum(xy[0] == "A" for xy, _ in rest)
+        deleted = sum(xy[0] == "D" for xy, _ in rest)
+        counts = f"+{added} ~{len(rest) - added - deleted} -{deleted}"
+        if moves:
+            counts += f", {len(moves)} moved"
+        return f"Change {len(rest) + len(moves)} files ({counts})"
     parts = []
-    for xy, path in staged:
+    for old, new in moves:
+        if old.rpartition("/")[0] == new.rpartition("/")[0]:
+            old, new = old.rsplit("/", 1)[-1], new.rsplit("/", 1)[-1]
+        parts.append(f"{old} -> {new}".replace("\n", " "))
+    for xy, path in rest:
         name = {"A": "+", "D": "-"}.get(xy[0], "") + path.rsplit("/", 1)[-1].replace("\n", " ")
         counts = lines.get(path, (0, 0))
         if counts is None:
@@ -451,16 +463,19 @@ def checkpoint(args):
             return "no changes"  # A change may have disappeared since the initial status.
         if any(xy in ("DD", "AU", "UD", "UA", "DU", "AA", "UU") for xy, _ in staged):
             raise CheckpointError("unmerged paths appeared during staging")
-        added = sum(xy[0] == "A" for xy, _ in staged)
-        deleted = sum(xy[0] == "D" for xy, _ in staged)
-        modified = len(staged) - added - deleted
-        check_deletions(args, deleted, tracked, lambda: staged_moves(args))
-        message = commit_message(staged, line_counts(args) if len(staged) <= SUBJECT_MAX_FILES else {})
+        moves = staged_moves(args)
+        added = sum(xy[0] == "A" for xy, _ in staged) - len(moves)
+        deleted = sum(xy[0] == "D" for xy, _ in staged) - len(moves)
+        modified = len(staged) - added - deleted - 2 * len(moves)
+        check_deletions(args, deleted + len(moves), tracked, lambda: len(moves))
+        files = len(staged) - len(moves)
+        message = commit_message(staged, line_counts(args) if files <= SUBJECT_MAX_FILES else {}, moves)
         # No interactive signing or hooks in an unattended checkpoint.
         git(args, "commit", "--no-gpg-sign", "-m", message)
         revision = os.fsdecode(output(args, "rev-parse", "--short", "HEAD")).strip()
         log(f"{revision} {message}")
-        return f"committed {revision} ({added} added, {modified} modified, {deleted} deleted)"
+        moved = f", {len(moves)} moved" if moves else ""
+        return f"committed {revision} ({added} added, {modified} modified, {deleted} deleted{moved})"
     except CheckpointError as exc:
         # Never reset the index blindly: a human may have staged changes meanwhile.
         raise CheckpointError(f"{exc}; staging may have occurred; inspect git status before retrying") from exc

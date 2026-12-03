@@ -305,7 +305,9 @@ osascript -e 'display notification "test" with title "Commonplace checkpoint"'
   inserted and deleted lines, marking new files `+` and removed ones `-`
   (`+Film Log.md (+120), Kevin MacLeod.md (+2 -4), -Draft.md (-4)`);
   otherwise it counts files added, modified and deleted
-  (`Change 12 files (+3 ~8 -1)`).
+  (`Change 12 files (+3 ~8 -1)`). A file moved without edits counts once, as
+  moved: listed as `README.md -> _README.md` (full paths if it changed
+  folders), or counted as `Change 20 files (+3 ~0 -3, 14 moved)`.
 - No commits when there are no changes. No pushes or history pruning.
 - Refuses to run against the wrong repository, detached HEAD, interrupted Git
   operations, or an index with pre-existing staged or unmerged changes.

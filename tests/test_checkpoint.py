@@ -175,7 +175,7 @@ class CheckpointTests(unittest.TestCase):
                 self.assertNotIn(" D ", dry_run)
                 self.assertNotIn("??", dry_run)
                 self.assertIn("(R marks renames without edits; ", dry_run)
-                self.assertIn("Change 36 files (+18 ~0 -18)", self.run_checkpoint(*args))
+                self.assertIn("Change 18 files (+0 ~0 -0, 18 moved)", self.run_checkpoint(*args))
                 self.assertEqual(self.git("status", "--porcelain"), "")
                 self.git("reset", "-q", "--hard", "HEAD~")
 
@@ -197,7 +197,7 @@ class CheckpointTests(unittest.TestCase):
         output = self.run_checkpoint(ok=False)
         self.assertIn("large deletion detected: 10 of 12 tracked paths removed (2 more moved or renamed)", output)
         self.assertEqual(index, (self.repo / "index").read_bytes())
-        self.assertIn("Change 15 files (+3 ~0 -12)", self.run_checkpoint("--allow-large-deletions"))
+        self.assertIn("Change 13 files (+1 ~0 -10, 2 moved)", self.run_checkpoint("--allow-large-deletions"))
 
     def test_move_prefers_a_new_file_with_the_same_name(self):
         (self.work / "notes").mkdir()
@@ -367,6 +367,24 @@ class CheckpointTests(unittest.TestCase):
                          "+empty.md, +pic.png (binary), line break.md")
         many = [("A ", "a.md"), ("M ", "b.md"), ("M ", "c.md"), ("D ", "d.md")]
         self.assertEqual(message(many, {}), "Change 4 files (+1 ~2 -1)")
+
+    def test_commit_message_with_moves(self):
+        message = commonplace.commit_message
+        # In the same folder, names alone; across folders, full paths.
+        staged = [("A ", "_README.md"), ("D ", "README.md"), ("A ", "2 Areas/Gaia.md"), ("D ", "3 Areas/Gaia.md"),
+                  ("M ", "Log.md")]
+        moves = [("README.md", "_README.md"), ("3 Areas/Gaia.md", "2 Areas/Gaia.md")]
+        self.assertEqual(message(staged, {"Log.md": (1, 0)}, moves),
+                         "README.md -> _README.md, 3 Areas/Gaia.md -> 2 Areas/Gaia.md, Log.md (+1)")
+        # A move counts as one file.
+        self.assertEqual(message(staged + [("A ", "new.md")], {}, moves), "Change 4 files (+1 ~1 -0, 2 moved)")
+
+    def test_moves_counted_in_subject_and_result(self):
+        self.write_config()
+        (self.work / "README.md").rename(self.work / "_README.md")
+        self.assertEqual(self.cli("checkpoint").returncode, 0)
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "README.md -> _README.md")
+        self.assertRegex(self.cli("status").stdout, r"committed [0-9a-f]+ \(0 added, 0 modified, 0 deleted, 1 moved\)")
 
     def test_ordinary_repository(self):
         plain = self.make_ordinary_repo("plain")
