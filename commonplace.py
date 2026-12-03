@@ -719,8 +719,11 @@ def show_status(args):
         since = timestamp(last.get("failing_since"), checked)
         failing = (f" (failing since {datetime.fromtimestamp(since).strftime('%b %-d %H:%M')})"
                    if since < checked else "")
+        # Mark and indent the reason, so it reads as why that check failed, not
+        # as current state; "ERROR:" matches how the log shows it.
+        reason = message_lines(f"ERROR: {last.get('result')}")
         field("Last check", f"{ago(time.time() - checked)}, failed{failing}:",
-              *message_lines(last.get("result")), *stale)
+              *("    " + line for line in reason), *stale)
         field("Log", tilde(LOG))
 
     git_path = shutil.which("git")

@@ -468,7 +468,7 @@ class CheckpointTests(unittest.TestCase):
         self.git("checkout", "-q", "--detach")
         self.assertEqual(self.cli("checkpoint").returncode, 1)
         result = self.cli("status")
-        self.assertRegex(result.stdout, RECENT + "failed:\n {17}HEAD is detached\n {19}refusing to checkpoint\nLog:")
+        self.assertRegex(result.stdout, RECENT + "failed:\n {21}ERROR: HEAD is detached\n {23}refusing to checkpoint\nLog:")
         self.assertIn("Log:", result.stdout)
 
     def test_status_puts_each_part_of_a_failure_on_its_own_line(self):
@@ -478,9 +478,9 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(self.cli("checkpoint").returncode, 1)
         lines = self.cli("status").stdout.splitlines()
         start = next(i for i, line in enumerate(lines) if line.startswith("Last check:"))
-        indent = " " * 17
+        indent = " " * (17 + 4)
         self.assertEqual(lines[start + 1:start + 4], [
-            indent + "large deletion detected: 2 of 2 tracked paths removed",
+            indent + "ERROR: large deletion detected: 2 of 2 tracked paths removed",
             indent + "  inspect the working tree",
             indent + "  if it is intentional, run commonplace checkpoint --allow-large-deletions",
         ])
