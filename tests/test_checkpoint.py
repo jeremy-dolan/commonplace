@@ -77,10 +77,10 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if ok else 1, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
-    def write_config(self, git_dir=None, worktree_rules=True):
+    def write_config(self, git_dir=None, rules_from_worktree=True):
         self.tool_dir.mkdir(exist_ok=True)
         (self.tool_dir / "config").write_text(
-            commonplace.config_text(self.work, git_dir or self.repo, worktree_rules))
+            commonplace.config_text(self.work, git_dir or self.repo, rules_from_worktree))
 
     def test_clean_no_commit(self):
         head = self.git("rev-parse", "HEAD")
@@ -127,7 +127,7 @@ class CheckpointTests(unittest.TestCase):
         (nested / "a.md").write_text("a")
         self.write("new.md", "new")
         index = (self.repo / "index").read_bytes()
-        for args in (["--dry-run"], ["--no-worktree-rules"], []):
+        for args in (["--dry-run"], ["--no-rules-from-worktree"], []):
             output = self.run_checkpoint(*args, ok=False)
             self.assertIn("Git repository inside the working tree ('notes/')", output)
         self.assertEqual(index, (self.repo / "index").read_bytes())
@@ -162,7 +162,7 @@ class CheckpointTests(unittest.TestCase):
         for name in names:
             self.write(name, f"content of {name}")
         self.run_checkpoint()
-        for args in ([], ["--no-worktree-rules"]):
+        for args in ([], ["--no-rules-from-worktree"]):
             with self.subTest(args=args):
                 (self.work / "1 Areas").mkdir()
                 for name in names + ["README.md", "keep.md"]:
@@ -200,53 +200,53 @@ class CheckpointTests(unittest.TestCase):
     def checkpoint_args(self, **overrides):
         return types.SimpleNamespace(**{
             "git": "git", "work_tree": self.work.resolve(), "git_dir": self.repo.resolve(), "dry_run": False,
-            "allow_large_deletions": False, "worktree_rules": True, **overrides})
+            "allow_large_deletions": False, "rules_from_worktree": True, **overrides})
 
     def committed(self, path):
         return subprocess.check_output(["git", "--git-dir", str(self.repo), "show", f"HEAD:{path}"])
 
-    def test_no_worktree_rules_skips_gitignore(self):
+    def test_no_rules_from_worktree_skips_gitignore(self):
         self.write(".gitignore", "*.md\n")
         with (self.repo / "info/exclude").open("a") as f:
             f.write("\n*.pdf\n")
         for name in ("new.md", "star*[x].md", "line\nbreak.md", "-dash.md", "skip.pdf"):
             self.write(name, "new")
         self.assertNotIn("new.md", self.run_checkpoint("--dry-run"))  # standard rules hide it
-        self.assertIn("new.md", self.run_checkpoint("--dry-run", "--no-worktree-rules"))
-        self.run_checkpoint("--no-worktree-rules")
+        self.assertIn("new.md", self.run_checkpoint("--dry-run", "--no-rules-from-worktree"))
+        self.run_checkpoint("--no-rules-from-worktree")
         self.assertEqual(self.git("ls-files", "-z").rstrip("\0").split("\0"),
                          ["-dash.md", ".gitignore", "README.md", "keep.md", "line\nbreak.md", "new.md", "star*[x].md"])
         self.assertEqual(self.git("status", "--porcelain", "--ignored"), "!! skip.pdf")
 
-    def test_no_worktree_rules_skips_gitattributes(self):
+    def test_no_rules_from_worktree_skips_gitattributes(self):
         self.write(".gitattributes", "* text eol=lf\n")
         (self.repo / "info/attributes").write_text("lf.txt text eol=lf\n")
         (self.work / "crlf.txt").write_bytes(b"a\r\nb\r\n")
         (self.work / "lf.txt").write_bytes(b"a\r\nb\r\n")
-        self.run_checkpoint("--no-worktree-rules")
+        self.run_checkpoint("--no-rules-from-worktree")
         self.assertEqual(self.committed("crlf.txt"), b"a\r\nb\r\n")
         self.assertEqual(self.committed("lf.txt"), b"a\nb\n")  # info/attributes still applies
 
-    def test_no_worktree_rules_skips_vanished_files(self):
+    def test_no_rules_from_worktree_skips_vanished_files(self):
         self.write("new.md", "new")
-        args = self.checkpoint_args(worktree_rules=False)
+        args = self.checkpoint_args(rules_from_worktree=False)
         commonplace.verify_repo(args)
         commonplace.stage(args, [("??", "gone.md"), ("??", "new.md")])
         self.assertEqual(self.git("diff", "--cached", "--name-status"), "A\tnew.md")
 
-    def test_no_worktree_rules_needs_external_git_dir(self):
+    def test_no_rules_from_worktree_needs_external_git_dir(self):
         plain = self.make_ordinary_repo("plain")
-        result = self.cli("checkpoint", "--work-tree", str(plain), "--no-worktree-rules")
+        result = self.cli("checkpoint", "--work-tree", str(plain), "--no-rules-from-worktree")
         self.assertEqual(result.returncode, 1)
         self.assertIn("needs a Git directory outside the working tree", result.stderr)
 
-    def test_no_worktree_rules_on_unborn_branch(self):
+    def test_no_rules_from_worktree_on_unborn_branch(self):
         self.git("update-ref", "-d", "refs/heads/main")
         self.git("read-tree", "--empty")
-        self.assertIn("+README.md (+1), +keep.md (+1)", self.run_checkpoint("--no-worktree-rules"))
+        self.assertIn("+README.md (+1), +keep.md (+1)", self.run_checkpoint("--no-rules-from-worktree"))
 
-    def test_configured_worktree_rules_off_applies_to_every_run(self):
-        self.write_config(worktree_rules=False)
+    def test_configured_git_dir_only_applies_to_every_run(self):
+        self.write_config(rules_from_worktree=False)
         self.write(".gitignore", "*.md\n")
         self.write("a.md", "a")
         self.assertIn("Pending changes: 2 added", self.cli("status").stdout)
@@ -257,16 +257,19 @@ class CheckpointTests(unittest.TestCase):
         self.run_checkpoint()
         self.assertIn("b.md", self.git("ls-files"))
         status = self.cli("status").stdout
-        self.assertIn("Rules:           Git directory only (worktree rules off)", status)
+        self.assertIn("Rules from:      Git directory only — worktree .gitignore and .gitattributes are ignored\n"
+                      "                   use ", status)
+        self.assertIn("/repo.git/info/exclude and info/attributes\n", status)
 
     def test_config_rules_setting(self):
         self.write_config()
-        self.assertIn("Rules:           standard Git", self.cli("status").stdout)
+        self.assertIn("Rules from:      Git directory and working tree — .gitignore and .gitattributes apply\n",
+                      self.cli("status").stdout)
         config = self.tool_dir / "config"
-        config.write_text(config.read_text().replace("worktree-rules = true", "worktree-rules = maybe"))
+        config.write_text(config.read_text().replace("rules-from = git-dir-and-worktree", "rules-from = maybe"))
         result = self.cli("checkpoint")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("worktree-rules must be true or false", result.stderr)
+        self.assertIn("rules-from must be git-dir-only or git-dir-and-worktree", result.stderr)
 
     def test_redirected_git_file_after_verification_is_ignored(self):
         # The synced .git file changes to point at another repository between
@@ -375,9 +378,9 @@ class CheckpointTests(unittest.TestCase):
         config_part, plist_part = result.stdout.split("<?xml", 1)
         self.assertIn(f"work-tree = {self.work.resolve()}", config_part)
         self.assertIn(f"git-dir = {self.repo.resolve()}", config_part)
-        self.assertIn("worktree-rules = true", config_part)
-        result = self.cli("install", "--show", "--work-tree", str(self.work), "--no-worktree-rules")
-        self.assertIn("worktree-rules = false", result.stdout)
+        self.assertIn("\nrules-from = git-dir-and-worktree\n", config_part)
+        result = self.cli("install", "--show", "--work-tree", str(self.work), "--no-rules-from-worktree")
+        self.assertIn("\nrules-from = git-dir-only\n", result.stdout)
         plist =plistlib.loads(("<?xml" + plist_part).encode())
         self.assertEqual(plist["ProgramArguments"][2:], ["checkpoint", "--notify"])
         self.assertEqual(plist["StartInterval"], 3600)
