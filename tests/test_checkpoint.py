@@ -32,7 +32,7 @@ spec.loader.exec_module(module)
 def launchctl(*command):
     raise RuntimeError(f"tests must not run launchctl {command}")
 module.launchctl = launchctl
-module.job_loaded = lambda: False
+module.job_info = lambda: None  # not loaded
 sys.argv = sys.argv[1:]
 sys.exit(module.main())
 """
@@ -489,7 +489,11 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn("Pending changes: 1 modified; the index has staged changes, so checkpoints will refuse",
                       self.cli("status").stdout)
 
-    def status_with_last_check(self, age, loaded=True):
+    def status_with_last_check(self, age, job=None):
+        """Status output with a last check age seconds ago, and the job loaded
+        with launchd fields job (an hourly job by default), or not loaded if False."""
+        if job is None:
+            job = {"state": "not running", "run interval": "3600 seconds", "properties": "runatload"}
         self.write_config()
         self.tool_dir.mkdir(exist_ok=True)
         last_check = self.tool_dir / "last-check.json"
@@ -498,7 +502,7 @@ class CheckpointTests(unittest.TestCase):
         plist.touch()
         out = io.StringIO()
         with mock.patch.multiple(commonplace, CONFIG=self.tool_dir / "config", LAST_CHECK=last_check,
-                                 PLIST=plist, job_loaded=lambda: loaded), contextlib.redirect_stdout(out):
+                                 PLIST=plist, job_info=lambda: job or None), contextlib.redirect_stdout(out):
             commonplace.show_status(None)
         return out.getvalue()
 
@@ -506,7 +510,27 @@ class CheckpointTests(unittest.TestCase):
         self.assertNotIn("WARNING", self.status_with_last_check(2 * 3600))
         self.assertIn("WARNING: no check in over 3 hours", self.status_with_last_check(4 * 3600))
         # Not loaded: the LaunchAgent line already says why nothing runs.
-        self.assertNotIn("WARNING", self.status_with_last_check(4 * 3600, loaded=False))
+        self.assertNotIn("WARNING", self.status_with_last_check(4 * 3600, job=False))
+        # The warning follows the interval launchd actually has.
+        every_10_minutes = {"run interval": "600 seconds"}
+        self.assertIn("WARNING: no check in over 30 minutes", self.status_with_last_check(40 * 60, every_10_minutes))
+        self.assertNotIn("WARNING", self.status_with_last_check(20 * 60, every_10_minutes))
+
+    def test_status_shows_launchd_schedule_and_runs(self):
+        sample = ("gui/501/net.example = {\n\tstate = not running\n\targuments = {\n\t\tpython3\n\t}\n"
+                  "\truns = 50\n\tlast exit code = 0\n\tresource coalition = {\n\t\tstate = active\n\t}\n"
+                  "\trun interval = 3600 seconds\n\tproperties = runatload | inferred program\n}\n")
+        job = commonplace.parse_job(sample)
+        self.assertEqual(job, {"state": "not running", "runs": "50", "last exit code": "0",
+                               "run interval": "3600 seconds", "properties": "runatload | inferred program"})
+        self.assertIn("LaunchAgent:     loaded; runs every hour and at login\n"
+                      "                 ran 50 times since it was loaded; last exit code 0\n",
+                      self.status_with_last_check(60, job))
+        lines = commonplace.job_lines
+        self.assertEqual(lines({"run interval": "5400 seconds", "state": "running", "runs": "1"}, True),
+                         ["loaded; runs every 90 minutes (running now)", "ran once since it was loaded"])
+        self.assertEqual(lines({}, False), ["loaded but its plist is missing; it will not come back after logout",
+                                            "no schedule found"])
 
     def test_status_shows_failure(self):
         self.write_config()
@@ -602,6 +626,10 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(commonplace.ago(1), "1 second ago")
         self.assertEqual(commonplace.ago(14 * 60 + 5), "14 minutes ago")
         self.assertEqual(commonplace.ago(2 * 86400), "2 days ago")
+        self.assertEqual(commonplace.duration(3600), "1 hour")
+        self.assertEqual(commonplace.duration(3 * 3600), "3 hours")
+        self.assertEqual(commonplace.duration(5400), "90 minutes")
+        self.assertEqual(commonplace.duration(61), "61 seconds")
         self.assertEqual(commonplace.human_size(208), "208 KiB")
         self.assertEqual(commonplace.human_size(2458), "2.4 MiB")
 

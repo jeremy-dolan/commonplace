@@ -160,7 +160,8 @@ Working tree:    ~/Cloud/Google Drive/Commonplace
 Git directory:   ~/.commonplace/repo.git
 Rules from:      Git directory only — worktree .gitignore and .gitattributes are ignored
                    use ~/.commonplace/repo.git/info/exclude and info/attributes
-LaunchAgent:     loaded; runs hourly and at login
+LaunchAgent:     loaded; runs every hour and at login
+                 ran 50 times since it was loaded; last exit code 0
 Last check:      22 seconds ago, no changes
 Pending changes: 2 modified
 Repository size: 2.4 MiB
@@ -173,12 +174,15 @@ Recent commits:
   * e95b318 4 files (+0 ~4 -0) (2 days ago)
 ```
 
-The last check is the most recent checkpoint run of the configured working
-tree, scheduled or manual (dry runs and one-off checkpoints of other folders
-don't count). If it failed, status shows the error, how long checkpoints have
-been failing, and where the log is. If the job is loaded but nothing has run
-for over three hours, status warns that it may have stopped; that is normal
-just after the Mac wakes from a long sleep, until the next run. Pending changes
+The LaunchAgent line comes from launchd itself (`launchctl print`): the
+schedule it actually has loaded, how many times it has run since it was loaded
+(usually since login), and the last run's exit code. The last check is the
+most recent checkpoint run of the configured working tree, scheduled or manual
+(dry runs and one-off checkpoints of other folders don't count). If it failed,
+status shows the error, how long checkpoints have been failing, and where the
+log is. If the job is loaded but nothing has run for over three of its
+intervals, status warns that it may have stopped; that is normal just after the
+Mac wakes from a long sleep, until the next run. Pending changes
 are what the next checkpoint would commit, with a warning if staged changes in
 the index will make it refuse.
 

@@ -30,8 +30,8 @@ LOCK = HOME_DIR / "checkpoint.lock"
 LOG = HOME_DIR / "checkpoint.log"
 STATE = HOME_DIR / "checkpoint-state.json"
 LAST_CHECK = HOME_DIR / "last-check.json"
-INTERVAL = 60 * 60  # seconds between scheduled checkpoints
-STALE_AFTER = 3 * INTERVAL  # status warns when the last check is older than this
+INTERVAL = 60 * 60  # seconds between scheduled checkpoints, as install writes it
+STALE_RUNS = 3  # status warns when the last check is older than this many intervals
 REMIND_AFTER = 24 * 60 * 60  # seconds between "still failing" notifications
 # Seconds before a Git command is stopped. status, add and commit may have to read
 # every changed file, which can be slow if a sync service must download it first.
@@ -580,8 +580,62 @@ def launchctl(*command):
     return subprocess.run(["/bin/launchctl", *command], capture_output=True, text=True, timeout=30)
 
 
+def parse_job(text):
+    """The top-level "key = value" fields of launchctl print's description of
+    a job, e.g. {"state": "not running", "runs": "50", "run interval": "3600 seconds"}.
+    Its format isn't a stable interface, so every field is optional."""
+    fields = {}
+    for line in text.splitlines():
+        if line.startswith("\t") and not line.startswith("\t\t") and " = " in line:
+            key, value = line[1:].split(" = ", 1)
+            if value != "{":  # a nested block, such as the arguments
+                fields[key] = value
+    return fields
+
+
+def job_info():
+    """launchd's record of the job (see parse_job), or None if it isn't loaded."""
+    result = launchctl("print", f"gui/{os.getuid()}/{LABEL}")
+    return None if result.returncode else parse_job(result.stdout)
+
+
 def job_loaded():
-    return launchctl("print", f"gui/{os.getuid()}/{LABEL}").returncode == 0
+    return job_info() is not None
+
+
+def job_interval(job):
+    """The job's run interval in seconds as launchd has it, or None."""
+    match = re.fullmatch(r"([0-9]+) seconds?", job.get("run interval", ""))
+    return int(match[1]) if match and int(match[1]) > 0 else None
+
+
+def job_lines(job, present):
+    """Describe the loaded job from launchd's own record: its schedule, then
+    how many times it ran and how the last run ended."""
+    when = []
+    interval = job_interval(job)
+    if interval:
+        every = duration(interval)
+        when.append("every " + (every[2:] if every.startswith("1 ") else every))
+    if "runatload" in job.get("properties", "").split(" | "):
+        when.append("at login")
+    schedule = "runs " + " and ".join(when) if when else "no schedule found"
+    if job.get("state") == "running":
+        schedule += " (running now)"
+    if present:
+        lines = [f"loaded; {schedule}"]
+    else:
+        lines = ["loaded but its plist is missing; it will not come back after logout", schedule]
+    history = []
+    runs = job.get("runs")
+    if runs is not None:
+        history.append({"0": "has not run", "1": "ran once"}.get(runs, f"ran {runs} times")
+                       + " since it was loaded")
+    if "last exit code" in job:
+        history.append(f"last exit code {job['last exit code']}")
+    if history:
+        lines.append("; ".join(history))
+    return lines
 
 
 def launch_agent_config():
@@ -664,6 +718,15 @@ def uninstall(args):
     print("The config, Git history, log and notification state were left in place")
 
 
+def duration(seconds):
+    """A whole number of days, hours or minutes if it is one, e.g. "1 hour", "90 minutes"."""
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
+        if seconds >= size and seconds % size == 0:
+            n = seconds // size
+            return f"{n} {unit}{'' if n == 1 else 's'}"
+    return f"{seconds} seconds"
+
+
 def ago(seconds):
     seconds = max(0, int(seconds))
     if seconds == 0:
@@ -732,13 +795,12 @@ def show_status(args):
         field("Git directory", tilde(git_dir))
         field("Rules from", *rules_description(rules_from_worktree, git_dir))
 
-    loaded, present = job_loaded(), PLIST.exists()
-    if loaded and present:
-        field("LaunchAgent", "loaded; runs hourly and at login")
+    job = job_info()
+    loaded, present = job is not None, PLIST.exists()
+    if loaded:
+        field("LaunchAgent", *job_lines(job, present))
     elif present:
         field("LaunchAgent", "installed but not loaded; launchd will start it at next login")
-    elif loaded:
-        field("LaunchAgent", "loaded but its plist is missing; it will not come back after logout")
     else:
         field("LaunchAgent", "not installed")
 
@@ -748,8 +810,9 @@ def show_status(args):
     # isn't running. launchd skips runs while the Mac sleeps and catches up on
     # wake, so a long sleep can explain it until the next run.
     stale = []
-    if loaded and checked is not None and time.time() - checked > STALE_AFTER:
-        stale = message_lines(f"WARNING: no check in over {STALE_AFTER // 3600} hours; the job may "
+    stale_after = STALE_RUNS * ((job_interval(job) if loaded else None) or INTERVAL)
+    if loaded and checked is not None and time.time() - checked > stale_after:
+        stale = message_lines(f"WARNING: no check in over {duration(stale_after)}; the job may "
                               "have stopped running (normal just after the Mac wakes from a long sleep)")
     if checked is None:
         field("Last check", "none recorded yet")
