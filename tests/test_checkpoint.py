@@ -156,6 +156,36 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn("-README.md (-1), -keep.md (-1)", self.run_checkpoint("--allow-large-deletions"))
         self.assertEqual(self.git("ls-files"), "")
 
+    def test_mass_rename_is_not_a_large_deletion(self):
+        # Odd names too: quotes, backslashes, newlines and non-ASCII.
+        names = [f"note {i}.md" for i in range(12)] + ['"quoted".md', "back\\slash.md", "new\nline.md", "café.md"]
+        for name in names:
+            self.write(name, f"content of {name}")
+        self.run_checkpoint()
+        for args in ([], ["--no-worktree-rules"]):
+            with self.subTest(args=args):
+                (self.work / "1 Areas").mkdir()
+                for name in names + ["README.md", "keep.md"]:
+                    (self.work / name).rename(self.work / "1 Areas" / name)
+                self.assertIn("Change 36 files (+18 ~0 -18)", self.run_checkpoint(*args))
+                self.assertEqual(self.git("status", "--porcelain"), "")
+                self.git("reset", "-q", "--hard", "HEAD~")
+
+    def test_moves_are_matched_by_exact_content_once_each(self):
+        for i in range(10):
+            self.write(f"note {i}.md", "dup" if i < 2 else f"note {i}")
+        self.run_checkpoint()
+        for p in self.work.glob("*.md"):
+            p.unlink()
+        self.write("a.md", "initial")  # README.md, moved
+        self.write("b.md", "dup")  # one of the two "dup" notes, moved
+        self.write("c.md", "note 2, edited")  # not the same content: deleted
+        index = (self.repo / "index").read_bytes()
+        output = self.run_checkpoint(ok=False)
+        self.assertIn("large deletion detected: 10 of 12 tracked paths removed (2 more moved or renamed)", output)
+        self.assertEqual(index, (self.repo / "index").read_bytes())
+        self.assertIn("Change 15 files (+3 ~0 -12)", self.run_checkpoint("--allow-large-deletions"))
+
     def test_wrong_repo_refused(self):
         other = self.repo.parent / "other.git"
         other.mkdir()
@@ -415,9 +445,24 @@ class CheckpointTests(unittest.TestCase):
         self.git("checkout", "-q", "--detach")
         self.assertEqual(self.cli("checkpoint").returncode, 1)
         result = self.cli("status")
-        self.assertRegex(result.stdout, RECENT + "failed\n")
-        self.assertIn("HEAD is detached", result.stdout)
+        self.assertRegex(result.stdout, RECENT + "failed:\n {17}HEAD is detached\n {19}refusing to checkpoint\nLog:")
         self.assertIn("Log:", result.stdout)
+
+    def test_status_puts_each_part_of_a_failure_on_its_own_line(self):
+        self.write_config()
+        for p in self.work.glob("*.md"):
+            p.unlink()
+        self.assertEqual(self.cli("checkpoint").returncode, 1)
+        lines = self.cli("status").stdout.splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("Last check:"))
+        indent = " " * 17
+        self.assertEqual(lines[start + 1:start + 4], [
+            indent + "large deletion detected: 2 of 2 tracked paths removed",
+            indent + "  inspect the working tree",
+            indent + "  if it is intentional, run commonplace checkpoint --allow-large-deletions",
+        ])
+        self.assertTrue(lines[start + 4].startswith("Log:"))
+        self.assertFalse(any(line.startswith(":") for line in lines))
 
     def test_tool_dir_created_private(self):
         self.write("new.md", "new")
@@ -435,7 +480,7 @@ class CheckpointTests(unittest.TestCase):
                                           "failing_since": [1]}))
         result = self.cli("status")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout, RECENT + "failed\n")
+        self.assertRegex(result.stdout, RECENT + "failed:\n")
         # A failure after the malformed record starts counting afresh.
         commonplace.record_check(last_check, RuntimeError("again"), None, now=500)
         self.assertEqual(json.loads(last_check.read_text())["failing_since"], 500)
@@ -469,7 +514,7 @@ class CheckpointTests(unittest.TestCase):
         (other / "note.md").write_text("note")
         result = self.cli("checkpoint", "--work-tree", str(other))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(self.cli("status").stdout, RECENT + "failed\n")
+        self.assertRegex(self.cli("status").stdout, RECENT + "failed:\n")
         # Naming the configured repository explicitly still records it.
         self.git("checkout", "-q", "main")
         self.run_checkpoint()

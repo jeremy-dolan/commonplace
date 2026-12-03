@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import traceback
+from collections import Counter
 from datetime import datetime
 from typing import NamedTuple
 
@@ -36,7 +37,7 @@ REMIND_AFTER = 24 * 60 * 60  # seconds between "still failing" notifications
 # every changed file, which can be slow if a sync service must download it first.
 GIT_TIMEOUT = 45
 SLOW_GIT_TIMEOUT = 10 * 60
-SLOW_GIT_COMMANDS = ("status", "add", "commit", "ls-files", "update-index")
+SLOW_GIT_COMMANDS = ("status", "add", "commit", "ls-files", "update-index", "hash-object")
 GIT_STOP_GRACE = 10  # seconds Git gets to exit after SIGTERM before SIGKILL
 SUBJECT_MAX_FILES = 3  # commit subjects name the files when this few changed
 
@@ -240,14 +241,74 @@ def verify_repo(args):
                                   + os.fsdecode(result.stderr).strip())
 
 
-def check_deletions(args, deleted, tracked):
+def too_many_deletions(deleted, tracked):
     # Always protect against losing the entire tree, even in a tiny repository.
-    suspicious = deleted > 0 and (deleted >= tracked or (deleted >= 10 and 2 * deleted >= tracked))
-    if suspicious:
-        message = f"large deletion detected: {deleted}/{tracked} tracked paths removed"
-        if not args.allow_large_deletions:
-            raise CheckpointError(message + "; inspect the working tree; use --allow-large-deletions only if intentional")
-        log("WARNING: " + message + " (explicit override)", error=True)
+    return deleted > 0 and (deleted >= tracked or (deleted >= 10 and 2 * deleted >= tracked))
+
+
+def check_deletions(args, deleted, tracked, count_moved):
+    """Refuse a large deletion unless overridden. A deleted path whose exact
+    content reappears at a new path was moved or renamed, not lost, so it
+    doesn't count. count_moved() may read every new file, so it is called only
+    when the deletions alone would be refused."""
+    if not too_many_deletions(deleted, tracked):
+        return
+    moved = count_moved()
+    deleted -= moved
+    if not too_many_deletions(deleted, tracked):
+        return
+    message = f"large deletion detected: {deleted} of {tracked} tracked paths removed"
+    if moved:
+        message += f" ({moved} more moved or renamed)"
+    if not args.allow_large_deletions:
+        raise CheckpointError(message + "; inspect the working tree; if it is intentional, run "
+                              "commonplace checkpoint --allow-large-deletions")
+    log("WARNING: " + message + " (explicit override)", error=True)
+
+
+def matched(removed, added):
+    """How many removed object IDs reappear among the added ones, each used once."""
+    return sum((Counter(removed) & Counter(added)).values())
+
+
+def unstaged_moves(args, rows):
+    """Count deleted tracked files whose content is in an untracked file."""
+    deleted = {path for xy, path in rows if xy[1] == "D"}
+    new = [path for xy, path in rows if xy == "??" and not path.endswith("/")]
+    if not deleted or not new:
+        return 0
+    removed = []
+    for entry in output(args, "ls-files", "-s", "-z").split(b"\0"):
+        if entry:
+            info, path = entry.split(b"\t", 1)
+            if os.fsdecode(path) in deleted:
+                removed.append(info.split()[1])
+    # hash-object applies the same attributes and filters as git add would.
+    # --stdin-paths reads one path per line but unquotes C-style quoted lines,
+    # so quote every path, escaping bytes as octal, to pass any filename.
+    quoted = b"".join(
+        b'"' + b"".join(bytes([c]) if 0x20 <= c < 0x7f and c not in b'"\\' else b"\\%03o" % c
+                        for c in os.fsencode(path)) + b'"\n'
+        for path in new)
+    result = git(args, "hash-object", "--stdin-paths", check=False, input=quoted)
+    if result.returncode:
+        return 0  # e.g. a file vanished meanwhile; count nothing as moved
+    return matched(removed, result.stdout.split())
+
+
+def staged_moves(args):
+    """Count staged deletions whose content is staged at a new path."""
+    raw = output(args, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev")
+    removed, added = [], []
+    # Entries are ":oldmode newmode oldid newid status\0path\0".
+    for header in raw.split(b"\0")[0::2]:
+        fields = header.split()
+        if len(fields) == 5:
+            if fields[4] == b"D":
+                removed.append(fields[2])
+            elif fields[4] == b"A":
+                added.append(fields[3])
+    return matched(removed, added)
 
 
 def check_nested_repos(rows):
@@ -331,7 +392,7 @@ def checkpoint(args):
             return None
         return "no changes"
     tracked = len([p for p in output(args, "ls-files", "-z").split(b"\0") if p])
-    check_deletions(args, sum(xy[1] == "D" for xy, _ in rows), tracked)
+    check_deletions(args, sum(xy[1] == "D" for xy, _ in rows), tracked, lambda: unstaged_moves(args, rows))
     # Refuse anything that would fail or go wrong after staging here, before
     # staging, since a failed checkpoint that leaves the index staged blocks the
     # next ones until someone resolves it.
@@ -352,7 +413,7 @@ def checkpoint(args):
         added = sum(xy[0] == "A" for xy, _ in staged)
         deleted = sum(xy[0] == "D" for xy, _ in staged)
         modified = len(staged) - added - deleted
-        check_deletions(args, deleted, tracked)
+        check_deletions(args, deleted, tracked, lambda: staged_moves(args))
         message = commit_message(staged, line_counts(args) if len(staged) <= SUBJECT_MAX_FILES else {})
         # No interactive signing or hooks in an unattended checkpoint.
         git(args, "commit", "--no-gpg-sign", "-m", message)
@@ -581,9 +642,19 @@ def pending_changes(args):
     return pending
 
 
+def message_lines(message):
+    """Split a "first; then; then" message into its parts: the first, then the
+    rest indented under it."""
+    parts = [part.strip() for part in re.split(r"; |\n", str(message)) if part.strip()]
+    return parts[:1] + ["  " + part for part in parts[1:]]
+
+
 def show_status(args):
-    def field(label, value):
+    def field(label, value, *more):
+        """Print a labelled value, then any more lines aligned under it."""
         print(f"{label + ':':<17}{value}")
+        for line in more:
+            print(f"{'':<17}{line}")
 
     try:
         config = read_config()
@@ -611,23 +682,24 @@ def show_status(args):
 
     last = read_json(LAST_CHECK)
     checked = timestamp(last.get("time"))
+    # The job records every run, even with no changes, so an old record means it
+    # isn't running. launchd skips runs while the Mac sleeps and catches up on
+    # wake, so a long sleep can explain it until the next run.
+    stale = []
+    if loaded and checked is not None and time.time() - checked > STALE_AFTER:
+        stale = message_lines(f"WARNING: no check in over {STALE_AFTER // 3600} hours; the job may "
+                              "have stopped running (normal just after the Mac wakes from a long sleep)")
     if checked is None:
         field("Last check", "none recorded yet")
     elif last.get("ok") is True:
-        field("Last check", f"{ago(time.time() - checked)}, {last.get('result')}")
+        field("Last check", f"{ago(time.time() - checked)}, {last.get('result')}", *stale)
     else:
         since = timestamp(last.get("failing_since"), checked)
         failing = (f" (failing since {datetime.fromtimestamp(since).strftime('%b %-d %H:%M')})"
                    if since < checked else "")
-        field("Last check", f"{ago(time.time() - checked)}, failed{failing}")
-        field("", last.get("result"))
+        field("Last check", f"{ago(time.time() - checked)}, failed{failing}:",
+              *message_lines(last.get("result")), *stale)
         field("Log", tilde(LOG))
-    # The job records every run, even with no changes, so an old record means it
-    # isn't running. launchd skips runs while the Mac sleeps and catches up on
-    # wake, so a long sleep can explain it until the next run.
-    if loaded and checked is not None and time.time() - checked > STALE_AFTER:
-        field("", f"WARNING: no check in over {STALE_AFTER // 3600} hours; the job may have "
-                  "stopped running (normal just after the Mac wakes from a long sleep)")
 
     git_path = shutil.which("git")
     if not config or not git_path:

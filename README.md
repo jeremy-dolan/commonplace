@@ -306,12 +306,17 @@ osascript -e 'display notification "test" with title "Commonplace checkpoint"'
 - Uses an advisory lock outside the working tree to prevent overlapping script
   invocations. This lock does not coordinate with manual Git commands.
 - Refuses deletion of all tracked paths, or deletion of at least 10 paths and
-  at least half the tracked paths. This counts paths, not bytes; bulk renames
-  can trigger the guard. Small intentional deletions are committed normally.
+  at least half the tracked paths. This counts paths, not bytes. A deleted
+  path whose exact content reappears at a new path counts as moved, not
+  deleted (checked, only when the guard would otherwise refuse, by hashing the
+  new files with `git hash-object` and comparing them with the deleted files'
+  blobs), so renaming or reorganizing folders is committed normally; a file
+  that was renamed *and* edited before the checkpoint still counts as deleted.
+  Small intentional deletions are committed normally.
 - Does not intentionally modify working-tree files. Uses the normal Git index.
-- Stops a Git command that runs too long: 10 minutes for `status`, `add` and
-  `commit`, which may have to read every changed file, and 45 seconds for the
-  rest. It asks Git (and any helpers it started) to exit cleanly first, so Git
+- Stops a Git command that runs too long: 10 minutes for `status`, `add`,
+  `commit` and `hash-object`, which may have to read every changed file, and
+  45 seconds for the rest. It asks Git (and any helpers it started) to exit cleanly first, so Git
   removes its `index.lock`, and forces it only if that fails.
 - Bypasses Git hooks and commit signing for unattended checkpoints. Commit
   authorship is the configured local Git identity, **not** verified attribution
