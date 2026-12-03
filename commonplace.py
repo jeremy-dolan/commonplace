@@ -390,7 +390,7 @@ def commit_message(staged, lines, moves=()):
         counts = f"+{added} ~{len(rest) - added - deleted} -{deleted}"
         if moves:
             counts += f", {len(moves)} moved"
-        return f"Change {len(rest) + len(moves)} files ({counts})"
+        return f"{len(rest) + len(moves)} files ({counts})"
     parts = []
     for old, new in moves:
         if old.rpartition("/")[0] == new.rpartition("/")[0]:

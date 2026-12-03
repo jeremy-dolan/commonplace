@@ -167,10 +167,10 @@ Repository size: 2.4 MiB
 
 Recent commits:
   * 3f9c2a1 Film Log.md (+3 -1) (14 minutes ago)
-  * 8b07d4e Change 5 files (+2 ~3 -0) (2 hours ago)
+  * 8b07d4e 5 files (+2 ~3 -0) (2 hours ago)
   * c41e6b9 Reading.md (+12), -Draft.md (-40) (5 hours ago)
   * 07a2f5d +Kevin MacLeod.md (+18) (22 hours ago)
-  * e95b318 Change 4 files (+0 ~4 -0) (2 days ago)
+  * e95b318 4 files (+0 ~4 -0) (2 days ago)
 ```
 
 The last check is the most recent checkpoint run of the configured working
@@ -305,9 +305,9 @@ osascript -e 'display notification "test" with title "Commonplace checkpoint"'
   inserted and deleted lines, marking new files `+` and removed ones `-`
   (`+Film Log.md (+120), Kevin MacLeod.md (+2 -4), -Draft.md (-4)`);
   otherwise it counts files added, modified and deleted
-  (`Change 12 files (+3 ~8 -1)`). A file moved without edits counts once, as
+  (`12 files (+3 ~8 -1)`). A file moved without edits counts once, as
   moved: listed as `README.md -> _README.md` (full paths if it changed
-  folders), or counted as `Change 20 files (+3 ~0 -3, 14 moved)`.
+  folders), or counted as `20 files (+3 ~0 -3, 14 moved)`.
 - No commits when there are no changes. No pushes or history pruning.
 - Refuses to run against the wrong repository, detached HEAD, interrupted Git
   operations, or an index with pre-existing staged or unmerged changes.
