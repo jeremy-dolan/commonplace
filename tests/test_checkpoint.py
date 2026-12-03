@@ -104,7 +104,9 @@ class CheckpointTests(unittest.TestCase):
         self.write("new.md", "new")
         head = self.git("rev-parse", "HEAD")
         index = (self.repo / "index").read_bytes()
-        self.assertIn("new.md", self.run_checkpoint("--dry-run"))
+        dry_run = self.run_checkpoint("--dry-run")
+        self.assertIn("new.md", dry_run)
+        self.assertNotIn("(R marks", dry_run)  # no moves, no note
         self.assertEqual(head, self.git("rev-parse", "HEAD"))
         self.assertEqual(index, (self.repo / "index").read_bytes())
 
@@ -167,6 +169,12 @@ class CheckpointTests(unittest.TestCase):
                 (self.work / "1 Areas").mkdir()
                 for name in names + ["README.md", "keep.md"]:
                     (self.work / name).rename(self.work / "1 Areas" / name)
+                dry_run = self.run_checkpoint("--dry-run", *args)
+                for name in names + ["README.md", "keep.md"]:
+                    self.assertIn(f"  R  {name!r} -> {'1 Areas/' + name!r}\n", dry_run)
+                self.assertNotIn(" D ", dry_run)
+                self.assertNotIn("??", dry_run)
+                self.assertIn("(R marks renames without edits; ", dry_run)
                 self.assertIn("Change 36 files (+18 ~0 -18)", self.run_checkpoint(*args))
                 self.assertEqual(self.git("status", "--porcelain"), "")
                 self.git("reset", "-q", "--hard", "HEAD~")
@@ -181,10 +189,29 @@ class CheckpointTests(unittest.TestCase):
         self.write("b.md", "dup")  # one of the two "dup" notes, moved
         self.write("c.md", "note 2, edited")  # not the same content: deleted
         index = (self.repo / "index").read_bytes()
+        dry_run = self.run_checkpoint("--dry-run", "--allow-large-deletions")
+        self.assertIn("  R  'README.md' -> 'a.md'\n", dry_run)
+        self.assertIn("  R  'note 0.md' -> 'b.md'\n", dry_run)
+        self.assertIn("   D 'note 1.md'\n", dry_run)
+        self.assertIn("  ?? 'c.md'\n", dry_run)
         output = self.run_checkpoint(ok=False)
         self.assertIn("large deletion detected: 10 of 12 tracked paths removed (2 more moved or renamed)", output)
         self.assertEqual(index, (self.repo / "index").read_bytes())
         self.assertIn("Change 15 files (+3 ~0 -12)", self.run_checkpoint("--allow-large-deletions"))
+
+    def test_move_prefers_a_new_file_with_the_same_name(self):
+        (self.work / "notes").mkdir()
+        self.write("notes/_README.md", "")
+        self.write("_README.md", "")
+        self.run_checkpoint()
+        (self.work / "notes/_README.md").unlink()
+        (self.work / "_README.md").unlink()
+        (self.work / "docs").mkdir()
+        self.write("docs/empty.md", "")
+        self.write("docs/_README.md", "")
+        dry_run = self.run_checkpoint("--dry-run")
+        self.assertIn("  R  '_README.md' -> 'docs/_README.md'\n", dry_run)
+        self.assertIn("  R  'notes/_README.md' -> 'docs/empty.md'\n", dry_run)
 
     def test_wrong_repo_refused(self):
         other = self.repo.parent / "other.git"

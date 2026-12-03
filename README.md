@@ -100,9 +100,13 @@ wt=~/Cloud/'Google Drive'/Commonplace
 commonplace checkpoint --work-tree "$wt" --no-rules-from-worktree --dry-run
 ```
 
-A dry run lists changes but does not stage or commit them. It still checks
-repository identity, the lock, and deletion safeguards. Adjust the excludes
-until the list looks right.
+A dry run lists changes but does not stage or commit them, showing a moved
+file as `R  'old' -> 'new'`. Only files moved with identical content are shown
+this way. Git records no renames in a commit: `git log`, `git diff` and
+`git status` detect them when they show changes, and they also pair files
+that were moved and edited, so they may show more renames than the dry run.
+A dry run still checks repository identity, the lock, and deletion
+safeguards. Adjust the excludes until the list looks right.
 
 **5. Install the hourly job.** Preview what it will write first if you like;
 `--show` changes nothing:
@@ -313,9 +317,9 @@ osascript -e 'display notification "test" with title "Commonplace checkpoint"'
 - Refuses deletion of all tracked paths, or deletion of at least 10 paths and
   at least half the tracked paths. This counts paths, not bytes. A deleted
   path whose exact content reappears at a new path counts as moved, not
-  deleted (checked, only when the guard would otherwise refuse, by hashing the
-  new files with `git hash-object` and comparing them with the deleted files'
-  blobs), so renaming or reorganizing folders is committed normally; a file
+  deleted (checked, only when the guard would otherwise refuse or in a dry
+  run, by hashing the new files with `git hash-object` and comparing them with
+  the deleted files' blobs), so renaming or reorganizing folders is committed normally; a file
   that was renamed *and* edited before the checkpoint still counts as deleted.
   Small intentional deletions are committed normally.
 - Does not intentionally modify working-tree files. Uses the normal Git index.

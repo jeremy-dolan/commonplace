@@ -5,6 +5,7 @@ import argparse
 import configparser
 import contextlib
 import fcntl
+import functools
 import json
 import os
 from pathlib import Path
@@ -288,17 +289,19 @@ def matched(removed, added):
 
 
 def unstaged_moves(args, rows):
-    """Count deleted tracked files whose content is in an untracked file."""
+    """Pair deleted tracked files with untracked files of the same content, each
+    used once, as [(old, new)]. Among new files with the same content, one with
+    the same name is preferred."""
     deleted = {path for xy, path in rows if xy[1] == "D"}
     new = [path for xy, path in rows if xy == "??" and not path.endswith("/")]
     if not deleted or not new:
-        return 0
-    removed = []
+        return []
+    removed = {}
     for entry in output(args, "ls-files", "-s", "-z").split(b"\0"):
         if entry:
             info, path = entry.split(b"\t", 1)
             if os.fsdecode(path) in deleted:
-                removed.append(info.split()[1])
+                removed[os.fsdecode(path)] = info.split()[1]
     # hash-object applies the same attributes and filters as git add would.
     # --stdin-paths reads one path per line but unquotes C-style quoted lines,
     # so quote every path, escaping bytes as octal, to pass any filename.
@@ -307,9 +310,21 @@ def unstaged_moves(args, rows):
                         for c in os.fsencode(path)) + b'"\n'
         for path in new)
     result = git(args, "hash-object", "--stdin-paths", check=False, input=quoted)
-    if result.returncode:
-        return 0  # e.g. a file vanished meanwhile; count nothing as moved
-    return matched(removed, result.stdout.split())
+    ids = result.stdout.split()
+    if result.returncode or len(ids) != len(new):
+        return []  # e.g. a file vanished meanwhile; count nothing as moved
+    candidates = {}
+    for path, oid in zip(new, ids):
+        candidates.setdefault(oid, []).append(path)
+    pairs = []
+    for old in sorted(removed):
+        paths = candidates.get(removed[old])
+        if paths:
+            name = old.rsplit("/", 1)[-1]
+            new_path = next((p for p in paths if p.rsplit("/", 1)[-1] == name), paths[0])
+            paths.remove(new_path)
+            pairs.append((old, new_path))
+    return pairs
 
 
 def staged_moves(args):
@@ -408,7 +423,9 @@ def checkpoint(args):
             return None
         return "no changes"
     tracked = len([p for p in output(args, "ls-files", "-z").split(b"\0") if p])
-    check_deletions(args, sum(xy[1] == "D" for xy, _ in rows), tracked, lambda: unstaged_moves(args, rows))
+    # Hashing the new files can be slow, so do it at most once, and only if needed.
+    moves = functools.cache(lambda: unstaged_moves(args, rows))
+    check_deletions(args, sum(xy[1] == "D" for xy, _ in rows), tracked, lambda: len(moves()))
     # Refuse anything that would fail or go wrong after staging here, before
     # staging, since a failed checkpoint that leaves the index staged blocks the
     # next ones until someone resolves it.
@@ -416,8 +433,16 @@ def checkpoint(args):
     check_identity(args)
     if args.dry_run:
         log("Would checkpoint:")
+        # Moves are listed like git status lists staged renames.
+        moved = {path for pair in moves() for path in pair}
+        for old, new in moves():
+            print(f"  R  {old!r} -> {new!r}")
         for xy, path in rows:
-            print(f"  {xy} {path!r}")
+            if path not in moved:
+                print(f"  {xy} {path!r}")
+        if moved:
+            print("(R marks renames without edits; Git's fuzzy rename detection may also match "
+                  "mildly edited files)")
         return None
     try:
         stage(args, rows)
