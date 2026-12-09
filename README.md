@@ -156,15 +156,15 @@ commonplace status
 ```
 
 ```text
-Working tree:    ~/Cloud/Google Drive/Commonplace
-Git directory:   ~/.commonplace/repo.git
-Rules from:      Git directory only — worktree .gitignore and .gitattributes are ignored
-                   use ~/.commonplace/repo.git/info/exclude and info/attributes
-LaunchAgent:     loaded; runs every hour and at login
-                 ran 50 times since it was loaded; last exit code 0
-Last check:      22 seconds ago, no changes
-Pending changes: 2 modified
-Repository size: 2.4 MiB
+    Working tree: ~/Cloud/Google Drive/Commonplace
+        Git repo: ~/.commonplace/repo.git
+Rules allowed in: Git repo only (info/exclude and info/attributes)
+                  .gitignore and .gitattributes are untrusted and have no effect
+     LaunchAgent: loaded; runs every hour and at login
+                  ran 50 times since it was loaded; last exit code 0
+      Last check: 22 seconds ago, no changes
+ Pending changes: 2 modified
+ Repository size: 2.4 MiB
 
 Recent commits:
   * 3f9c2a1 Film Log.md (+3 -1) (14 minutes ago)

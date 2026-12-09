@@ -651,13 +651,14 @@ def launch_agent_config():
     }
 
 
-def rules_description(rules_from_worktree, git_dir):
-    """Lines saying where ignore and attribute rules come from: the first, then
-    any more indented under it."""
+def rules_description(rules_from_worktree):
+    """Lines saying where ignore and attribute rules come from: the Git repo,
+    then the working tree."""
     if rules_from_worktree:
-        return ["Git directory and working tree — .gitignore and .gitattributes apply"]
-    return ["Git directory only — worktree .gitignore and .gitattributes are ignored",
-            f"  use {tilde(git_dir / 'info' / 'exclude')} and info/attributes"]
+        return ["Git repo (info/exclude and info/attributes)",
+                "working tree (.gitignore and .gitattributes files)"]
+    return ["Git repo only (info/exclude and info/attributes)",
+            ".gitignore and .gitattributes are untrusted and have no effect"]
 
 
 def install(args):
@@ -692,7 +693,7 @@ def install(args):
     print(f"  config:     {CONFIG}")
     print(f"  work tree:  {args.work_tree}")
     print(f"  Git dir:    {args.git_dir}")
-    first, *more = rules_description(args.rules_from_worktree, args.git_dir)
+    first, *more = rules_description(args.rules_from_worktree)
     print(f"  rules from: {first}")
     for line in more:
         print(f"              {line}")
@@ -776,10 +777,11 @@ def message_lines(message):
 
 def show_status(args):
     def field(label, value, *more):
-        """Print a labelled value, then any more lines aligned under it."""
-        print(f"{label + ':':<17}{value}")
+        """Print a labelled value, the labels right-aligned on their colons, then
+        any more lines aligned under the value."""
+        print(f"{label + ':':>17} {value}")
         for line in more:
-            print(f"{'':<17}{line}")
+            print(f"{'':>17} {line}")
 
     try:
         config = read_config()
@@ -792,8 +794,8 @@ def show_status(args):
     if config:
         work_tree, git_dir, rules_from_worktree = config
         field("Working tree", tilde(work_tree))
-        field("Git directory", tilde(git_dir))
-        field("Rules from", *rules_description(rules_from_worktree, git_dir))
+        field("Git repo", tilde(git_dir))
+        field("Rules allowed in", *rules_description(rules_from_worktree))
 
     job = job_info()
     loaded, present = job is not None, PLIST.exists()

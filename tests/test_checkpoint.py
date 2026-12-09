@@ -276,7 +276,7 @@ class CheckpointTests(unittest.TestCase):
         self.write_config(rules_from_worktree=False)
         self.write(".gitignore", "*.md\n")
         self.write("a.md", "a")
-        self.assertIn("Pending changes: 2 added", self.cli("status").stdout)
+        self.assertIn(" Pending changes: 2 added", self.cli("status").stdout)
         self.assertEqual(self.cli("checkpoint").returncode, 0)
         self.assertIn("a.md", self.git("ls-files"))
         # Named explicitly, the configured working tree still uses its rules.
@@ -284,13 +284,13 @@ class CheckpointTests(unittest.TestCase):
         self.run_checkpoint()
         self.assertIn("b.md", self.git("ls-files"))
         status = self.cli("status").stdout
-        self.assertIn("Rules from:      Git directory only — worktree .gitignore and .gitattributes are ignored\n"
-                      "                   use ", status)
-        self.assertIn("/repo.git/info/exclude and info/attributes\n", status)
+        self.assertIn("Rules allowed in: Git repo only (info/exclude and info/attributes)\n"
+                      "                  .gitignore and .gitattributes are untrusted and have no effect\n", status)
 
     def test_config_rules_setting(self):
         self.write_config()
-        self.assertIn("Rules from:      Git directory and working tree — .gitignore and .gitattributes apply\n",
+        self.assertIn("Rules allowed in: Git repo (info/exclude and info/attributes)\n"
+                      "                  working tree (.gitignore and .gitattributes files)\n",
                       self.cli("status").stdout)
         config = self.tool_dir / "config"
         config.write_text(config.read_text().replace("rules-from = git-dir-and-worktree", "rules-from = maybe"))
@@ -431,7 +431,7 @@ class CheckpointTests(unittest.TestCase):
         self.write_config()
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"Working tree:    {self.work.resolve()}", result.stdout)
+        self.assertIn(f"    Working tree: {self.work.resolve()}", result.stdout)
         self.assertIn("--help' for commands", result.stdout)
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertNotIn("for commands", self.cli("status").stdout)
@@ -459,12 +459,12 @@ class CheckpointTests(unittest.TestCase):
         self.write_config()
         result = self.cli("status")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"Working tree:    {self.work.resolve()}", result.stdout)
-        self.assertIn(f"Git directory:   {self.repo.resolve()}", result.stdout)
-        self.assertIn("Last check:      none recorded yet", result.stdout)
-        self.assertIn("LaunchAgent:     not installed", result.stdout)
-        self.assertIn("Pending changes: none", result.stdout)
-        self.assertIn("Repository size: ", result.stdout)
+        self.assertIn(f"    Working tree: {self.work.resolve()}", result.stdout)
+        self.assertIn(f"        Git repo: {self.repo.resolve()}", result.stdout)
+        self.assertIn("      Last check: none recorded yet", result.stdout)
+        self.assertIn("     LaunchAgent: not installed", result.stdout)
+        self.assertIn(" Pending changes: none", result.stdout)
+        self.assertIn(" Repository size: ", result.stdout)
         self.assertIn("Recent commits:\n  * ", result.stdout)
         self.assertIn(" initial (", result.stdout)
         self.assertNotIn("\x1b[", result.stdout)  # no colour when not a terminal
@@ -478,7 +478,7 @@ class CheckpointTests(unittest.TestCase):
         self.write("README.md", "changed")
         self.write("other.md", "new")
         (self.work / "keep.md").unlink()
-        self.assertIn("Pending changes: 1 added, 1 modified, 1 deleted", self.cli("status").stdout)
+        self.assertIn(" Pending changes: 1 added, 1 modified, 1 deleted", self.cli("status").stdout)
 
     def test_status_counts_each_change_once_and_flags_staged(self):
         self.write_config()
@@ -486,7 +486,7 @@ class CheckpointTests(unittest.TestCase):
         self.git("add", "new.md")
         (self.work / "new.md").unlink()  # "AD": staged as new, then deleted
         self.write("README.md", "changed")
-        self.assertIn("Pending changes: 1 modified; the index has staged changes, so checkpoints will refuse",
+        self.assertIn(" Pending changes: 1 modified; the index has staged changes, so checkpoints will refuse",
                       self.cli("status").stdout)
 
     def status_with_last_check(self, age, job=None):
@@ -523,8 +523,8 @@ class CheckpointTests(unittest.TestCase):
         job = commonplace.parse_job(sample)
         self.assertEqual(job, {"state": "not running", "runs": "50", "last exit code": "0",
                                "run interval": "3600 seconds", "properties": "runatload | inferred program"})
-        self.assertIn("LaunchAgent:     loaded; runs every hour and at login\n"
-                      "                 ran 50 times since it was loaded; last exit code 0\n",
+        self.assertIn("     LaunchAgent: loaded; runs every hour and at login\n"
+                      "                  ran 50 times since it was loaded; last exit code 0\n",
                       self.status_with_last_check(60, job))
         lines = commonplace.job_lines
         self.assertEqual(lines({"run interval": "5400 seconds", "state": "running", "runs": "1"}, True),
@@ -537,7 +537,7 @@ class CheckpointTests(unittest.TestCase):
         self.git("checkout", "-q", "--detach")
         self.assertEqual(self.cli("checkpoint").returncode, 1)
         result = self.cli("status")
-        self.assertRegex(result.stdout, RECENT + "failed:\n {21}ERROR: HEAD is detached\n {23}refusing to checkpoint\nLog:")
+        self.assertRegex(result.stdout, RECENT + "failed:\n {22}ERROR: HEAD is detached\n {24}refusing to checkpoint\n {13}Log: ")
         self.assertIn("Log:", result.stdout)
 
     def test_status_puts_each_part_of_a_failure_on_its_own_line(self):
@@ -546,14 +546,14 @@ class CheckpointTests(unittest.TestCase):
             p.unlink()
         self.assertEqual(self.cli("checkpoint").returncode, 1)
         lines = self.cli("status").stdout.splitlines()
-        start = next(i for i, line in enumerate(lines) if line.startswith("Last check:"))
-        indent = " " * (17 + 4)
+        start = next(i for i, line in enumerate(lines) if line.startswith("      Last check: "))
+        indent = " " * (18 + 4)
         self.assertEqual(lines[start + 1:start + 4], [
             indent + "ERROR: large deletion detected: 2 of 2 tracked paths removed",
             indent + "  inspect the working tree",
             indent + "  if it is intentional, run commonplace checkpoint --allow-large-deletions",
         ])
-        self.assertTrue(lines[start + 4].startswith("Log:"))
+        self.assertTrue(lines[start + 4].startswith("             Log: "))
         self.assertFalse(any(line.startswith(":") for line in lines))
 
     def test_tool_dir_created_private(self):
@@ -567,7 +567,7 @@ class CheckpointTests(unittest.TestCase):
         last_check.write_text(json.dumps({"time": "soon", "ok": True}))
         result = self.cli("status")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Last check:      none recorded yet", result.stdout)
+        self.assertIn("      Last check: none recorded yet", result.stdout)
         last_check.write_text(json.dumps({"time": time.time(), "ok": False, "result": "boom",
                                           "failing_since": [1]}))
         result = self.cli("status")
