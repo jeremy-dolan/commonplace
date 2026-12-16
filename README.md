@@ -186,8 +186,9 @@ log is. If the job is loaded but nothing has run for over three of its
 intervals, status warns that it may have stopped; that is normal just after the
 Mac wakes from a long sleep, until the next run. Pending changes
 are what the next checkpoint would commit, counted and then listed (the first
-ten, marked + added, ~ modified, - deleted), with a warning if staged changes
-in the index will make it refuse.
+ten, marked + added, ~ modified, - deleted, > moved), with a warning if staged
+changes in the index will make it refuse. As in the commit, a file moved or
+renamed without edits counts once, as moved.
 
 Take a checkpoint now, for example before a big reorganization, or preview one:
 

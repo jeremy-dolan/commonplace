@@ -494,6 +494,17 @@ class CheckpointTests(unittest.TestCase):
         self.assertNotIn("+ new09.md", stdout)
         self.assertIn("                    ...and 3 more\n", stdout)
 
+    def test_status_counts_a_move_once_unless_edited(self):
+        self.write_config()
+        (self.work / "notes").mkdir()
+        (self.work / "keep.md").rename(self.work / "notes/keep.md")
+        (self.work / "README.md").rename(self.work / "README.txt")
+        self.write("README.txt", "edited")
+        self.assertIn(" Pending changes: 1 added, 1 deleted, 1 moved\n"
+                      "                  - README.md\n"
+                      "                  + README.txt\n"
+                      "                  > keep.md -> notes/keep.md\n", self.cli("status").stdout)
+
     def test_pending_changes_colours_each_kind(self):
         self.write("README.md", "changed")
         self.write("other.md", "new")

@@ -754,9 +754,11 @@ def human_size(kib):
         kib /= 1024
 
 
-# Status marks and ANSI colours for each kind of pending change; the marks match
-# the counts in commit subjects, e.g. "5 files (+2 ~3 -0)".
-CHANGE_STYLES = {"added": ("+", "32"), "modified": ("~", "33"), "deleted": ("-", "31")}
+# Status marks and ANSI colours for each kind of pending change. The marks match
+# the counts in commit subjects, e.g. "5 files (+2 ~3 -0)"; a move is listed
+# "> old -> new", as subjects show it.
+CHANGE_STYLES = {"added": ("+", "32"), "modified": ("~", "33"), "deleted": ("-", "31"),
+                 "moved": (">", "36")}
 
 
 def paint(text, code, color):
@@ -771,21 +773,24 @@ def printable(path):
 
 def pending_changes(args, color=False):
     """Describe what the next checkpoint would commit, or why it would refuse:
-    a summary, then a line for each changed path (the first STATUS_MAX_FILES)."""
+    a summary, then a line for each changed path (the first STATUS_MAX_FILES).
+    A file moved without edits counts once, as moved, as in the commit."""
     rows = changes(args)
-    files = []
+    moves = unstaged_moves(args, rows)
+    moved = {path for pair in moves for path in pair}
+    files = [("moved", f"{printable(old)} -> {printable(new)}") for old, new in moves]
     for xy, path in rows:
-        if xy == "AD":
-            continue  # Staged as new, then deleted: nothing to commit.
+        if xy == "AD" or path in moved:
+            continue  # "AD": staged as new, then deleted, so nothing to commit.
         kind = "added" if xy == "??" or xy[0] == "A" else "deleted" if "D" in xy else "modified"
-        files.append((kind, path))
+        files.append((kind, printable(path)))
     counts = {kind: sum(k == kind for k, _ in files) for kind in CHANGE_STYLES}
     pending = ", ".join(paint(f"{n} {kind}", CHANGE_STYLES[kind][1], color)
                         for kind, n in counts.items() if n) or "none"
     if any(xy != "??" and xy[0] != " " for xy, _ in rows):
         pending += "; the index has staged changes, so checkpoints will refuse until they are resolved"
     files.sort(key=lambda file: file[1])
-    lines = [paint(f"{CHANGE_STYLES[kind][0]} {printable(path)}", CHANGE_STYLES[kind][1], color)
+    lines = [paint(f"{CHANGE_STYLES[kind][0]} {path}", CHANGE_STYLES[kind][1], color)
              for kind, path in files[:STATUS_MAX_FILES]]
     if len(files) > STATUS_MAX_FILES:
         lines.append(f"  ...and {len(files) - STATUS_MAX_FILES} more")
