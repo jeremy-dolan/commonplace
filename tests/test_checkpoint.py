@@ -501,10 +501,15 @@ class CheckpointTests(unittest.TestCase):
         (self.work / "keep.md").rename(self.work / "notes/keep.md")
         (self.work / "README.md").rename(self.work / "README.txt")
         self.write("README.txt", "edited")
-        self.assertIn("\nPending changes: 1 added, 1 deleted, 1 moved\n"
+        self.write("notes/a.md", "a")
+        self.git("add", "notes/a.md")
+        self.git("commit", "-m", "add a")
+        (self.work / "notes/a.md").rename(self.work / "notes/b.md")
+        self.assertIn("\nPending changes: 1 added, 1 deleted, 2 moved\n"
                       "  - README.md\n"
                       "  + README.txt\n"
-                      "  > keep.md -> notes/keep.md\n", self.cli("status").stdout)
+                      "  > keep.md -> notes/keep.md\n"
+                      "  > notes/a.md -> b.md\n", self.cli("status").stdout)
 
     def test_pending_changes_colours_each_kind(self):
         self.write("README.md", "changed")

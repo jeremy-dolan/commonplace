@@ -165,9 +165,10 @@ Rules allowed in: Git repo only (info/exclude and info/attributes)
       Last check: 22 minutes ago, no changes
  Repository size: 2.4 MiB
 
-Pending changes: 1 added, 1 modified
-  + Projects/Home Reconfiguration/Room measurements.md
+Pending changes: 1 added, 1 modified, 1 moved
+  + Areas/Home/Maintenance history.md
   ~ Resources/Journals/Film Log.md
+  > Projects/Home Reconfiguration/Room measurements.md -> Room and furniture measurements.md
 
 Recent commits:
   * 3f9c2a1 Film Log.md (+3 -1) (14 minutes ago)
@@ -189,7 +190,8 @@ Mac wakes from a long sleep, until the next run. Pending changes
 are what the next checkpoint would commit, counted and then listed (the first
 ten, marked + added, ~ modified, - deleted, > moved), with a warning if staged
 changes in the index will make it refuse. As in the commit, a file moved or
-renamed without edits counts once, as moved.
+renamed without edits counts once, as moved; a move within its folder shows
+just the new name.
 
 Take a checkpoint now, for example before a big reorganization, or preview one:
 

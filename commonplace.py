@@ -771,6 +771,14 @@ def printable(path):
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in path)
 
 
+def move_target(old, new):
+    """The new path of a move, shortened to its name when the folder is the
+    same; a path in another folder stays whole, so it can't be read as relative
+    to the old one."""
+    folder, _, name = new.rpartition("/")
+    return name if folder == old.rpartition("/")[0] else new
+
+
 def pending_changes(args, color=False):
     """Describe what the next checkpoint would commit, or why it would refuse:
     a summary, then any warning and a line for each changed path (the first
@@ -779,7 +787,7 @@ def pending_changes(args, color=False):
     rows = changes(args)
     moves = unstaged_moves(args, rows)
     moved = {path for pair in moves for path in pair}
-    files = [("moved", f"{printable(old)} -> {printable(new)}") for old, new in moves]
+    files = [("moved", f"{printable(old)} -> {printable(move_target(old, new))}") for old, new in moves]
     for xy, path in rows:
         if xy == "AD" or path in moved:
             continue  # "AD": staged as new, then deleted, so nothing to commit.
