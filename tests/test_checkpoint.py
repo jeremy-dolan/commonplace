@@ -276,7 +276,7 @@ class CheckpointTests(unittest.TestCase):
         self.write_config(rules_from_worktree=False)
         self.write(".gitignore", "*.md\n")
         self.write("a.md", "a")
-        self.assertIn(" Pending changes: 2 added", self.cli("status").stdout)
+        self.assertIn("\nPending changes: 2 added\n", self.cli("status").stdout)
         self.assertEqual(self.cli("checkpoint").returncode, 0)
         self.assertIn("a.md", self.git("ls-files"))
         # Named explicitly, the configured working tree still uses its rules.
@@ -463,7 +463,8 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn(f"        Git repo: {self.repo.resolve()}", result.stdout)
         self.assertIn("      Last check: none recorded yet", result.stdout)
         self.assertIn("     LaunchAgent: not installed", result.stdout)
-        self.assertIn(" Pending changes: none", result.stdout)
+        self.assertIn(" Repository size: ", result.stdout)
+        self.assertIn("\n\nPending changes: none\n\nRecent commits:\n", result.stdout)
         self.assertIn(" Repository size: ", result.stdout)
         self.assertIn("Recent commits:\n  * ", result.stdout)
         self.assertIn(" initial (", result.stdout)
@@ -478,10 +479,10 @@ class CheckpointTests(unittest.TestCase):
         self.write("README.md", "changed")
         self.write("other.md", "new")
         (self.work / "keep.md").unlink()
-        self.assertIn(" Pending changes: 1 added, 1 modified, 1 deleted\n"
-                      "                  ~ README.md\n"
-                      "                  - keep.md\n"
-                      "                  + other.md\n", self.cli("status").stdout)
+        self.assertIn("\nPending changes: 1 added, 1 modified, 1 deleted\n"
+                      "  ~ README.md\n"
+                      "  - keep.md\n"
+                      "  + other.md\n\n", self.cli("status").stdout)
 
     def test_status_lists_the_first_pending_changes_then_counts_the_rest(self):
         self.write_config()
@@ -492,7 +493,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn("+ line\\nbreak.md\n", stdout)
         self.assertIn("+ new08.md\n", stdout)
         self.assertNotIn("+ new09.md", stdout)
-        self.assertIn("                    ...and 3 more\n", stdout)
+        self.assertIn("\n    ...and 3 more\n", stdout)
 
     def test_status_counts_a_move_once_unless_edited(self):
         self.write_config()
@@ -500,10 +501,10 @@ class CheckpointTests(unittest.TestCase):
         (self.work / "keep.md").rename(self.work / "notes/keep.md")
         (self.work / "README.md").rename(self.work / "README.txt")
         self.write("README.txt", "edited")
-        self.assertIn(" Pending changes: 1 added, 1 deleted, 1 moved\n"
-                      "                  - README.md\n"
-                      "                  + README.txt\n"
-                      "                  > keep.md -> notes/keep.md\n", self.cli("status").stdout)
+        self.assertIn("\nPending changes: 1 added, 1 deleted, 1 moved\n"
+                      "  - README.md\n"
+                      "  + README.txt\n"
+                      "  > keep.md -> notes/keep.md\n", self.cli("status").stdout)
 
     def test_pending_changes_colours_each_kind(self):
         self.write("README.md", "changed")
@@ -520,8 +521,16 @@ class CheckpointTests(unittest.TestCase):
         self.git("add", "new.md")
         (self.work / "new.md").unlink()  # "AD": staged as new, then deleted
         self.write("README.md", "changed")
-        self.assertIn(" Pending changes: 1 modified; the index has staged changes, so checkpoints will refuse",
-                      self.cli("status").stdout)
+        self.assertIn("\nPending changes: 1 modified\n"
+                      "  WARNING: the index has staged changes, so checkpoints will refuse until they are resolved\n"
+                      "  ~ README.md\n", self.cli("status").stdout)
+
+    def test_status_shows_why_pending_changes_are_unknown(self):
+        self.write_config()
+        (self.repo / "HEAD").unlink()  # no longer a Git repository
+        stdout = self.cli("status").stdout
+        self.assertIn("\nPending changes: unknown\n  ", stdout)
+        self.assertNotIn("Recent commits:", stdout)
 
     def status_with_last_check(self, age, job=None):
         """Status output with a last check age seconds ago, and the job loaded

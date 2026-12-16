@@ -773,7 +773,8 @@ def printable(path):
 
 def pending_changes(args, color=False):
     """Describe what the next checkpoint would commit, or why it would refuse:
-    a summary, then a line for each changed path (the first STATUS_MAX_FILES).
+    a summary, then any warning and a line for each changed path (the first
+    STATUS_MAX_FILES).
     A file moved without edits counts once, as moved, as in the commit."""
     rows = changes(args)
     moves = unstaged_moves(args, rows)
@@ -787,10 +788,11 @@ def pending_changes(args, color=False):
     counts = {kind: sum(k == kind for k, _ in files) for kind in CHANGE_STYLES}
     pending = ", ".join(paint(f"{n} {kind}", CHANGE_STYLES[kind][1], color)
                         for kind, n in counts.items() if n) or "none"
-    if any(xy != "??" and xy[0] != " " for xy, _ in rows):
-        pending += "; the index has staged changes, so checkpoints will refuse until they are resolved"
     files.sort(key=lambda file: file[1])
-    lines = [paint(f"{CHANGE_STYLES[kind][0]} {path}", CHANGE_STYLES[kind][1], color)
+    lines = []
+    if any(xy != "??" and xy[0] != " " for xy, _ in rows):
+        lines.append("WARNING: the index has staged changes, so checkpoints will refuse until they are resolved")
+    lines += [paint(f"{CHANGE_STYLES[kind][0]} {path}", CHANGE_STYLES[kind][1], color)
              for kind, path in files[:STATUS_MAX_FILES]]
     if len(files) > STATUS_MAX_FILES:
         lines.append(f"  ...and {len(files) - STATUS_MAX_FILES} more")
@@ -861,19 +863,23 @@ def show_status(args):
         field("Log", tilde(LOG))
 
     color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    def section(heading, lines):
+        print(f"\n{heading}")
+        for line in lines:
+            print(f"  {line}")
+
     git_path = shutil.which("git")
     if not config or not git_path:
         if config:
-            field("Pending changes", "unknown; git not found")
+            section("Pending changes: unknown", ["git not found"])
         return
     repo = argparse.Namespace(git=git_path, work_tree=work_tree, git_dir=git_dir,
                               rules_from_worktree=rules_from_worktree)
     try:
         verify_repo(repo)
-        summary, files = pending_changes(repo, color)
-        field("Pending changes", summary, *files)
+        summary, pending = pending_changes(repo, color)
     except CheckpointError as exc:
-        field("Pending changes", f"unknown; {exc}")
+        summary, pending = "unknown", message_lines(exc)
 
     def git_dir_output(*command):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -885,13 +891,12 @@ def show_status(args):
     if counts:
         sizes = dict(line.split(": ", 1) for line in counts.splitlines() if ": " in line)
         field("Repository size", human_size(int(sizes.get("size", 0)) + int(sizes.get("size-pack", 0))))
+    # What the next checkpoint would commit, then what the last ones did.
+    section(f"Pending changes: {summary}", pending)
     history = git_dir_output("log", "-n", "5", "--graph", f"--color={'always' if color else 'never'}",
                              "--format=%C(yellow)%h%C(reset) %s %C(dim)(%cr)%C(reset)")
     if history:
-        print("\nRecent commits:")
-        for line in history.splitlines():
-            print(f"  {line}")
-
+        section("Recent commits:", history.splitlines())
 
 def print_work_tree(args):
     config = read_config()

@@ -162,16 +162,17 @@ Rules allowed in: Git repo only (info/exclude and info/attributes)
                   .gitignore and .gitattributes are untrusted and have no effect
      LaunchAgent: loaded; runs every hour and at login
                   ran 50 times since it was loaded; last exit code 0
-      Last check: 22 seconds ago, no changes
- Pending changes: 2 modified
-                  ~ Film Log.md
-                  ~ Reading.md
+      Last check: 22 minutes ago, no changes
  Repository size: 2.4 MiB
+
+Pending changes: 1 added, 1 modified
+  + Projects/Home Reconfiguration/Room measurements.md
+  ~ Resources/Journals/Film Log.md
 
 Recent commits:
   * 3f9c2a1 Film Log.md (+3 -1) (14 minutes ago)
   * 8b07d4e 5 files (+2 ~3 -0) (2 hours ago)
-  * c41e6b9 Reading.md (+12), -Draft.md (-40) (5 hours ago)
+  * c41e6b9 Reading Log.md (+12), -Draft.md (-40) (5 hours ago)
   * 07a2f5d +Kevin MacLeod.md (+18) (22 hours ago)
   * e95b318 4 files (+0 ~4 -0) (2 days ago)
 ```
