@@ -40,6 +40,7 @@ SLOW_GIT_TIMEOUT = 10 * 60
 SLOW_GIT_COMMANDS = ("status", "add", "commit", "ls-files", "update-index", "hash-object")
 GIT_STOP_GRACE = 10  # seconds Git gets to exit after SIGTERM before SIGKILL
 SUBJECT_MAX_FILES = 3  # commit subjects name the files when this few changed
+STATUS_MAX_FILES = 10  # status lists this many pending changes, then counts the rest
 # The config's rules-from values: where .gitignore/.gitattributes-style rules come from.
 RULES_FROM_GIT_DIR = "git-dir-only"
 RULES_FROM_BOTH = "git-dir-and-worktree"
@@ -753,19 +754,42 @@ def human_size(kib):
         kib /= 1024
 
 
-def pending_changes(args):
-    """Describe what the next checkpoint would commit, or why it would refuse."""
+# Status marks and ANSI colours for each kind of pending change; the marks match
+# the counts in commit subjects, e.g. "5 files (+2 ~3 -0)".
+CHANGE_STYLES = {"added": ("+", "32"), "modified": ("~", "33"), "deleted": ("-", "31")}
+
+
+def paint(text, code, color):
+    return f"\x1b[{code}m{text}\x1b[0m" if color else text
+
+
+def printable(path):
+    """The path with control characters escaped, so it stays on one line and
+    can't send the terminal escape sequences."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in path)
+
+
+def pending_changes(args, color=False):
+    """Describe what the next checkpoint would commit, or why it would refuse:
+    a summary, then a line for each changed path (the first STATUS_MAX_FILES)."""
     rows = changes(args)
-    counts = {"added": 0, "modified": 0, "deleted": 0}
-    for xy, _ in rows:
+    files = []
+    for xy, path in rows:
         if xy == "AD":
             continue  # Staged as new, then deleted: nothing to commit.
         kind = "added" if xy == "??" or xy[0] == "A" else "deleted" if "D" in xy else "modified"
-        counts[kind] += 1
-    pending = ", ".join(f"{n} {kind}" for kind, n in counts.items() if n) or "none"
+        files.append((kind, path))
+    counts = {kind: sum(k == kind for k, _ in files) for kind in CHANGE_STYLES}
+    pending = ", ".join(paint(f"{n} {kind}", CHANGE_STYLES[kind][1], color)
+                        for kind, n in counts.items() if n) or "none"
     if any(xy != "??" and xy[0] != " " for xy, _ in rows):
         pending += "; the index has staged changes, so checkpoints will refuse until they are resolved"
-    return pending
+    files.sort(key=lambda file: file[1])
+    lines = [paint(f"{CHANGE_STYLES[kind][0]} {printable(path)}", CHANGE_STYLES[kind][1], color)
+             for kind, path in files[:STATUS_MAX_FILES]]
+    if len(files) > STATUS_MAX_FILES:
+        lines.append(f"  ...and {len(files) - STATUS_MAX_FILES} more")
+    return pending, lines
 
 
 def message_lines(message):
@@ -831,6 +855,7 @@ def show_status(args):
               *("    " + line for line in reason), *stale)
         field("Log", tilde(LOG))
 
+    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
     git_path = shutil.which("git")
     if not config or not git_path:
         if config:
@@ -840,7 +865,8 @@ def show_status(args):
                               rules_from_worktree=rules_from_worktree)
     try:
         verify_repo(repo)
-        field("Pending changes", pending_changes(repo))
+        summary, files = pending_changes(repo, color)
+        field("Pending changes", summary, *files)
     except CheckpointError as exc:
         field("Pending changes", f"unknown; {exc}")
 
@@ -854,7 +880,6 @@ def show_status(args):
     if counts:
         sizes = dict(line.split(": ", 1) for line in counts.splitlines() if ": " in line)
         field("Repository size", human_size(int(sizes.get("size", 0)) + int(sizes.get("size-pack", 0))))
-    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
     history = git_dir_output("log", "-n", "5", "--graph", f"--color={'always' if color else 'never'}",
                              "--format=%C(yellow)%h%C(reset) %s %C(dim)(%cr)%C(reset)")
     if history:

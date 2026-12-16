@@ -478,7 +478,30 @@ class CheckpointTests(unittest.TestCase):
         self.write("README.md", "changed")
         self.write("other.md", "new")
         (self.work / "keep.md").unlink()
-        self.assertIn(" Pending changes: 1 added, 1 modified, 1 deleted", self.cli("status").stdout)
+        self.assertIn(" Pending changes: 1 added, 1 modified, 1 deleted\n"
+                      "                  ~ README.md\n"
+                      "                  - keep.md\n"
+                      "                  + other.md\n", self.cli("status").stdout)
+
+    def test_status_lists_the_first_pending_changes_then_counts_the_rest(self):
+        self.write_config()
+        for n in range(commonplace.STATUS_MAX_FILES + 2):
+            self.write(f"new{n:02}.md", "new")
+        self.write("line\nbreak.md", "new")
+        stdout = self.cli("status").stdout
+        self.assertIn("+ line\\nbreak.md\n", stdout)
+        self.assertIn("+ new08.md\n", stdout)
+        self.assertNotIn("+ new09.md", stdout)
+        self.assertIn("                    ...and 3 more\n", stdout)
+
+    def test_pending_changes_colours_each_kind(self):
+        self.write("README.md", "changed")
+        self.write("other.md", "new")
+        (self.work / "keep.md").unlink()
+        summary, lines = commonplace.pending_changes(self.checkpoint_args(), color=True)
+        self.assertEqual(summary, "\x1b[32m1 added\x1b[0m, \x1b[33m1 modified\x1b[0m, \x1b[31m1 deleted\x1b[0m")
+        self.assertEqual(lines, ["\x1b[33m~ README.md\x1b[0m", "\x1b[31m- keep.md\x1b[0m",
+                                 "\x1b[32m+ other.md\x1b[0m"])
 
     def test_status_counts_each_change_once_and_flags_staged(self):
         self.write_config()

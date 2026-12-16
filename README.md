@@ -164,6 +164,8 @@ Rules allowed in: Git repo only (info/exclude and info/attributes)
                   ran 50 times since it was loaded; last exit code 0
       Last check: 22 seconds ago, no changes
  Pending changes: 2 modified
+                  ~ Film Log.md
+                  ~ Reading.md
  Repository size: 2.4 MiB
 
 Recent commits:
@@ -183,8 +185,9 @@ status shows the error, how long checkpoints have been failing, and where the
 log is. If the job is loaded but nothing has run for over three of its
 intervals, status warns that it may have stopped; that is normal just after the
 Mac wakes from a long sleep, until the next run. Pending changes
-are what the next checkpoint would commit, with a warning if staged changes in
-the index will make it refuse.
+are what the next checkpoint would commit, counted and then listed (the first
+ten, marked + added, ~ modified, - deleted), with a warning if staged changes
+in the index will make it refuse.
 
 Take a checkpoint now, for example before a big reorganization, or preview one:
 
