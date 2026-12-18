@@ -25,6 +25,8 @@ commonplace install --work-tree ~/Cloud/'Google Drive'/Commonplace --no-rules-fr
 commonplace status                  # is it installed and working?
 commonplace checkpoint              # take a checkpoint now
 commonplace checkpoint -n           # see what would be committed (--dry-run)
+commonplace show                    # inspect the latest checkpoint
+commonplace show HEAD~1             # ...or any other commit
 
 # To stop the hourly job (keeps history and config):
 commonplace uninstall
@@ -192,6 +194,20 @@ ten, marked + added, ~ modified, - deleted, > moved), with a warning if staged
 changes in the index will make it refuse. As in the commit, a file moved or
 renamed without edits counts once, as moved; a move within its folder shows
 just the new name.
+
+Inspect a checkpoint, with its full diff, through Git's pager. With no
+argument it shows the latest; otherwise give any Git revision, such as a hash
+from the recent commits above:
+
+```sh
+commonplace show
+commonplace show HEAD~1
+commonplace show 8b07d4e
+```
+
+This runs `git show` on the configured repository, so your Git settings for
+colour, pager and diffs apply. With rules from the Git directory only, the
+working tree's `.gitattributes` has no effect on the diff here either.
 
 Take a checkpoint now, for example before a big reorganization, or preview one:
 

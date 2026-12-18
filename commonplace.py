@@ -73,8 +73,9 @@ def stop_git(process):
     # Still not gone (e.g. stuck in an uninterruptible read); stop waiting for it.
 
 
-def git(args, *command, check=True, discover=False, input=None):
-    """Run Git in the working tree, on the Git directory in args.git_dir.
+def git_command(args, *command, discover=False):
+    """The command line and environment that run Git in the working tree, on
+    the Git directory in args.git_dir.
 
     Only discover=True lets Git find the repository through the working tree's
     .git, which is in the synced folder and can change at any time: after
@@ -82,17 +83,22 @@ def git(args, *command, check=True, discover=False, input=None):
     """
     # Do not inherit overrides that could direct Git at another repository/index.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    timeout = SLOW_GIT_TIMEOUT if command[0] in SLOW_GIT_COMMANDS else GIT_TIMEOUT
     git_dir = getattr(args, "git_dir", None)
     pin = [] if discover or git_dir is None else [f"--git-dir={git_dir}", f"--work-tree={args.work_tree}"]
     # With rules from the Git directory only, attributes come from an empty tree
     # instead of the working tree's .gitattributes (info/attributes still apply).
     empty_tree = getattr(args, "empty_tree", None)
     attributes = [f"--attr-source={empty_tree}"] if empty_tree and not discover else []
+    return ([args.git, *pin, *attributes, "-C", str(args.work_tree), "-c", "core.hooksPath=/dev/null",
+             "--no-optional-locks", *command], env)
+
+
+def git(args, *command, check=True, discover=False, input=None):
+    """Run Git as git_command describes, and return the CompletedProcess."""
+    timeout = SLOW_GIT_TIMEOUT if command[0] in SLOW_GIT_COMMANDS else GIT_TIMEOUT
+    argv, env = git_command(args, *command, discover=discover)
     process = subprocess.Popen(
-        [args.git, *pin, *attributes, "-C", str(args.work_tree), "-c", "core.hooksPath=/dev/null",
-         "--no-optional-locks", *command],
-        env=env, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
+        argv, env=env, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         start_new_session=True,  # its own process group, so stop_git can signal its helpers too
     )
@@ -245,17 +251,23 @@ def verify_repo(args):
         if (args.git_dir / marker).exists():
             raise CheckpointError(f"Git operation in progress ({marker})")
     if not args.rules_from_worktree:
-        # info/exclude and info/attributes must be outside the working tree too.
-        if args.git_dir.is_relative_to(args.work_tree):
-            raise CheckpointError("taking rules from the Git directory only needs a Git directory "
-                                  "outside the working tree")
-        args.empty_tree = os.fsdecode(output(args, "hash-object", "-t", "tree", "--no-filters",
-                                             "/dev/null")).strip()
-        result = git(args, "rev-parse", "--git-dir", check=False)
-        if result.returncode:
-            raise CheckpointError("taking rules from the Git directory only needs Git 2.41 or later "
-                                  "for --attr-source: "
-                                  + os.fsdecode(result.stderr).strip())
+        use_git_dir_rules(args)
+
+
+def use_git_dir_rules(args):
+    """Make later Git commands take attributes from the Git directory only, by
+    setting args.empty_tree for git_command's --attr-source."""
+    # info/exclude and info/attributes must be outside the working tree too.
+    if args.git_dir.is_relative_to(args.work_tree):
+        raise CheckpointError("taking rules from the Git directory only needs a Git directory "
+                              "outside the working tree")
+    args.empty_tree = os.fsdecode(output(args, "hash-object", "-t", "tree", "--no-filters",
+                                         "/dev/null")).strip()
+    result = git(args, "rev-parse", "--git-dir", check=False)
+    if result.returncode:
+        raise CheckpointError("taking rules from the Git directory only needs Git 2.41 or later "
+                              "for --attr-source: "
+                              + os.fsdecode(result.stderr).strip())
 
 
 def too_many_deletions(deleted, tracked):
@@ -906,6 +918,21 @@ def show_status(args):
     if history:
         section("Recent commits:", history.splitlines())
 
+def show_commit(args):
+    """Show a commit with git show, by replacing this process with Git, so the
+    pager, colours, Ctrl-C and exit status are Git's own."""
+    resolve_paths(args)
+    if not args.rules_from_worktree:
+        use_git_dir_rules(args)  # diffs then ignore the working tree's .gitattributes
+    # --end-of-options and "--" make the revision only a revision, never an
+    # option or a path.
+    argv, env = git_command(args, "show", "--end-of-options", args.revision, "--")
+    if "GIT_PAGER" in os.environ:
+        env["GIT_PAGER"] = os.environ["GIT_PAGER"]  # a display preference, safe to keep
+    sys.stdout.flush()
+    os.execve(argv[0], argv, env)
+
+
 def print_work_tree(args):
     config = read_config()
     if config is None:
@@ -1006,6 +1033,14 @@ def main():
                     "result; what the next checkpoint would commit; the repository's size; and the "
                     "most recent commits. Running commonplace with no command shows the same.")
 
+    show_parser = commands.add_parser(
+        "show", parents=[paths], help="show a commit: its message and changes",
+        description="Show a commit with git show, as Git would in the working tree: by default "
+                    "the latest checkpoint, else the one named, e.g. a hash from status's recent "
+                    "commits, or HEAD~1 for the one before the latest.")
+    show_parser.add_argument("revision", nargs="?", default="HEAD",
+                             help="any Git revision (default: HEAD)")
+
     commands.add_parser(
         "worktree", help="print the configured working tree",
         description=f"Print the working tree recorded in {CONFIG}, for use in aliases and scripts, "
@@ -1034,7 +1069,7 @@ def main():
             parser.error("git executable not found")
         if args.command == "checkpoint":
             return run(args)
-        handler = install
+        handler = show_commit if args.command == "show" else install
     try:
         handler(args)
         return 0

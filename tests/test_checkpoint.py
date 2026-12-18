@@ -470,6 +470,37 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn(" initial (", result.stdout)
         self.assertNotIn("\x1b[", result.stdout)  # no colour when not a terminal
 
+    def test_show_latest_or_named_commit(self):
+        self.write_config()
+        self.write("README.md", "changed")
+        self.run_checkpoint()
+        latest = self.cli("show")
+        self.assertEqual(latest.returncode, 0, latest.stderr)
+        self.assertIn("    README.md (+1 -1)\n", latest.stdout)  # git show indents the message
+        self.assertIn("\n-initial\n", latest.stdout)
+        self.assertIn("\n+changed\n", latest.stdout)
+        previous = self.cli("show", "HEAD~1")
+        self.assertEqual(previous.returncode, 0, previous.stderr)
+        self.assertIn("    initial\n", previous.stdout)
+        self.assertIn("+keep", previous.stdout)
+
+    def test_show_revision_is_never_an_option(self):
+        self.write_config()
+        written = Path(self.temp.name) / "written"
+        result = self.cli("show", "--", f"--output={written}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(written.exists())
+        self.assertNotEqual(self.cli("show", "no-such-revision").returncode, 0)
+
+    def test_show_with_git_dir_only_rules_ignores_gitattributes(self):
+        self.write("README.md", "changed")
+        self.run_checkpoint()
+        self.write(".gitattributes", "*.md -diff\n")
+        self.write_config(rules_from_worktree=False)
+        self.assertIn("+changed", self.cli("show").stdout)
+        self.write_config(rules_from_worktree=True)
+        self.assertIn("Binary files", self.cli("show").stdout)
+
     def test_status_shows_last_check_and_pending_changes(self):
         self.write_config()
         self.write("new.md", "new")
