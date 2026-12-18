@@ -1,7 +1,7 @@
 # commonplace
 
 commonplace maintains a revision history of a directory by automatically
-recording Git checkpoints at regular intervals (hourly by default), so changes
+recording Git checkpoints every hour, on the hour, so changes
 can be reviewed and reverted. It was designed to back up and track edits to my
 personal knowledge base (a collection of Markdown files shared with multiple AI
 agents via Google Drive), but works on any directory.
@@ -126,7 +126,8 @@ commonplace install --work-tree "$wt" --no-rules-from-worktree
   `~/.commonplace/config`, which every command reads from then on;
 - writes `~/Library/LaunchAgents/net.jeremydolan.commonplace.checkpoint.plist`;
 - starts it with `launchctl bootstrap`, so the first checkpoint runs
-  immediately. After that it runs hourly and at each login.
+  immediately. After that it runs every hour on the hour, and at each login.
+  If the Mac is asleep on the hour, launchd runs it once when it wakes.
 
 It prints what it installed, refuses if the job is already installed, and
 removes the plist again if launchd won't start it.
@@ -164,9 +165,10 @@ commonplace status
         Git repo: ~/.commonplace/repo.git
 Rules allowed in: Git repo only (info/exclude and info/attributes)
                   .gitignore and .gitattributes are untrusted and have no effect
-     LaunchAgent: loaded; runs every hour and at login
+     LaunchAgent: loaded; runs every hour on the hour and at login
                   ran 50 times since it was loaded; last exit code 0
       Last check: 22 minutes ago, no changes
+ Next checkpoint: 13:00 (in 38 minutes)
  Repository size: 2.4 MiB
 
 Pending changes: 1 added, 1 modified, 1 moved
@@ -190,7 +192,9 @@ most recent checkpoint run of the configured working tree, scheduled or manual
 status shows the error, how long checkpoints have been failing, and where the
 log is. If the job is loaded but nothing has run for over three of its
 intervals, status warns that it may have stopped; that is normal just after the
-Mac wakes from a long sleep, until the next run. Pending changes
+Mac wakes from a long sleep, until the next run. The next checkpoint is the
+next hour on the hour, or the first one after a pause ends; a manual checkpoint
+doesn't change it. Pending changes
 are what the next checkpoint would commit, counted and then listed (the first
 ten, marked + added, ~ modified, - deleted, > moved), with a warning if staged
 changes in the index will make it refuse. As in the commit, a file moved or

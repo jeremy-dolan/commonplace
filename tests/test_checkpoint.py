@@ -12,6 +12,7 @@ import tempfile
 import time
 import types
 import unittest
+from datetime import datetime
 from unittest import mock
 
 # "Last check" for a run moments ago; a slow machine can take a few seconds.
@@ -448,7 +449,8 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn("\nrules-from = git-dir-only\n", result.stdout)
         plist =plistlib.loads(("<?xml" + plist_part).encode())
         self.assertEqual(plist["ProgramArguments"][2:], ["checkpoint", "--notify"])
-        self.assertEqual(plist["StartInterval"], 3600)
+        self.assertEqual(plist["StartCalendarInterval"], {"Minute": 0})
+        self.assertNotIn("StartInterval", plist)
         self.assertEqual(plist["StandardOutPath"], str(self.tool_dir / "checkpoint.log"))
         self.assertFalse(self.tool_dir.exists())
         # Apple's Python writes a bytecode cache under ~/Library/Caches, so check
@@ -572,7 +574,7 @@ class CheckpointTests(unittest.TestCase):
         """Status output with a last check age seconds ago, and the job loaded
         with launchd fields job (an hourly job by default), or not loaded if False."""
         if job is None:
-            job = {"state": "not running", "run interval": "3600 seconds", "properties": "runatload"}
+            job = {"state": "not running", "calendar": [{"Minute": 0}], "properties": "runatload"}
         self.write_config()
         self.tool_dir.mkdir(exist_ok=True)
         last_check = self.tool_dir / "last-check.json"
@@ -581,7 +583,7 @@ class CheckpointTests(unittest.TestCase):
         plist.touch()
         out = io.StringIO()
         with mock.patch.multiple(commonplace, CONFIG=self.tool_dir / "config", LAST_CHECK=last_check,
-                                 PLIST=plist, job_info=lambda: job or None), contextlib.redirect_stdout(out):
+                                 PAUSE=self.tool_dir / "paused.json", PLIST=plist, job_info=lambda: job or None), contextlib.redirect_stdout(out):
             commonplace.show_status(None)
         return out.getvalue()
 
@@ -610,6 +612,45 @@ class CheckpointTests(unittest.TestCase):
                          ["loaded; runs every 90 minutes (running now)", "ran once since it was loaded"])
         self.assertEqual(lines({}, False), ["loaded but its plist is missing; it will not come back after logout",
                                             "no schedule found"])
+
+    def test_status_reads_a_calendar_schedule_from_launchd(self):
+        # As launchctl print shows StartCalendarInterval: nested under event triggers.
+        sample = ("gui/501/net.example = {\n\tstate = not running\n\truns = 3\n"
+                  "\tevent triggers = {\n\t\tnet.example.268435465 => {\n\t\t\tkeepalive = 0\n"
+                  "\t\t\tstream = com.apple.launchd.calendarinterval\n\t\t\tdescriptor = {\n"
+                  '\t\t\t\t"Minute" => 0\n\t\t\t}\n\t\t}\n\t}\n'
+                  "\tevent channels = {\n\t\t\"com.apple.launchd.calendarinterval\" = {\n\t\t\tport = 0x0\n"
+                  "\t\t}\n\t}\n\tproperties = runatload | inferred program\n}\n")
+        job = commonplace.parse_job(sample)
+        self.assertEqual(job["calendar"], [{"Minute": 0}])
+        self.assertEqual(job["properties"], "runatload | inferred program")
+        self.assertEqual(commonplace.job_lines(job, True)[0], "loaded; runs every hour on the hour and at login")
+        self.assertEqual(commonplace.job_period(job), 3600)
+        self.assertEqual(commonplace.job_minute({"calendar": [{"Minute": 15}]}), 15)
+        self.assertEqual(commonplace.job_lines({"calendar": [{"Minute": 15}]}, True)[0],
+                         "loaded; runs every hour at :15")
+        # Any other calendar is reported, but has no hourly minute to predict.
+        weekly = {"calendar": [{"Minute": 0, "Weekday": 1}]}
+        self.assertIsNone(commonplace.job_minute(weekly))
+        self.assertEqual(commonplace.job_lines(weekly, True)[0], "loaded; runs on a calendar schedule")
+
+    def test_next_run(self):
+        at = lambda h, m, s=0: datetime(2026, 12, 18, h, m, s).timestamp()
+        self.assertEqual(commonplace.next_run(0, at(12, 38)), at(13, 0))
+        self.assertEqual(commonplace.next_run(0, at(13, 0)), at(14, 0))
+        self.assertEqual(commonplace.next_run(15, at(12, 10)), at(12, 15))
+        self.assertEqual(commonplace.next_run(0, at(23, 59, 59)), datetime(2026, 12, 19, 0, 0).timestamp())
+
+    def test_status_shows_next_checkpoint(self):
+        self.assertRegex(self.status_with_last_check(60), r"Next checkpoint: [0-9]{2}:00 \(in [0-9]+ (minutes?|seconds?)\)\n")
+        self.assertNotIn("Next checkpoint", self.status_with_last_check(60, {"run interval": "3600 seconds"}))
+        self.assertNotIn("Next checkpoint", self.status_with_last_check(60, job=False))
+        pause = self.tool_dir / "paused.json"
+        pause.write_text(json.dumps({"since": time.time(), "until": None}))
+        self.assertIn("Next checkpoint: the first hour after you resume\n", self.status_with_last_check(60))
+        pause.write_text(json.dumps({"since": time.time(), "until": time.time() + 3 * 3600}))
+        self.assertRegex(self.status_with_last_check(60),
+                         r"Next checkpoint: [0-9]{2}:00 \(in 3 hours\), after the pause ends\n")
 
     def test_status_shows_failure(self):
         self.write_config()

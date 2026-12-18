@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 LABEL = "net.jeremydolan.commonplace.checkpoint"
@@ -31,7 +31,8 @@ LOG = HOME_DIR / "checkpoint.log"
 STATE = HOME_DIR / "checkpoint-state.json"
 LAST_CHECK = HOME_DIR / "last-check.json"
 PAUSE = HOME_DIR / "paused.json"
-INTERVAL = 60 * 60  # seconds between scheduled checkpoints, as install writes it
+MINUTE = 0  # scheduled checkpoints run every hour at this minute, as install writes it
+INTERVAL = 60 * 60  # seconds between scheduled checkpoints
 STALE_RUNS = 3  # status warns when the last check is older than this many intervals
 REMIND_AFTER = 24 * 60 * 60  # seconds between "still failing" or "still paused" notifications
 # Seconds before a Git command is stopped. status, add and commit may have to read
@@ -46,6 +47,7 @@ STATUS_MAX_FILES = 10  # status lists this many pending changes, then counts the
 RULES_FROM_GIT_DIR = "git-dir-only"
 RULES_FROM_BOTH = "git-dir-and-worktree"
 CONFIG_KEYS = ("work-tree", "git-dir", "rules-from")
+CALENDAR_STREAM = "com.apple.launchd.calendarinterval"  # launchd's name for StartCalendarInterval
 
 
 class CheckpointError(Exception):
@@ -697,14 +699,33 @@ def launchctl(*command):
 
 def parse_job(text):
     """The top-level "key = value" fields of launchctl print's description of
-    a job, e.g. {"state": "not running", "runs": "50", "run interval": "3600 seconds"}.
+    a job, e.g. {"state": "not running", "runs": "50", "run interval": "3600 seconds"},
+    plus "calendar": the StartCalendarInterval entries, e.g. [{"Minute": 0}], if any.
     Its format isn't a stable interface, so every field is optional."""
     fields = {}
+    triggers = []
+    triggers_block = False  # inside "event triggers = {"
+    trigger = None  # the event trigger being read
     for line in text.splitlines():
         if line.startswith("\t") and not line.startswith("\t\t") and " = " in line:
             key, value = line[1:].split(" = ", 1)
             if value != "{":  # a nested block, such as the arguments
                 fields[key] = value
+            triggers_block = key == "event triggers"
+        elif not line.startswith("\t\t"):
+            triggers_block = False
+        elif not triggers_block:
+            continue
+        elif re.fullmatch(r"\t\t[^\t].* => \{", line):
+            trigger = {"stream": None, "descriptor": {}}
+            triggers.append(trigger)
+        elif trigger and (match := re.fullmatch(r"\t\t\tstream = (.*)", line)):
+            trigger["stream"] = match[1]
+        elif trigger and (match := re.fullmatch(r'\t\t\t\t"(\w+)" => ([0-9]+)', line)):
+            trigger["descriptor"][match[1]] = int(match[2])
+    calendar = [t["descriptor"] for t in triggers if t["stream"] == CALENDAR_STREAM]
+    if calendar:
+        fields["calendar"] = calendar
     return fields
 
 
@@ -724,11 +745,37 @@ def job_interval(job):
     return int(match[1]) if match and int(match[1]) > 0 else None
 
 
+def job_minute(job):
+    """The minute of each hour the job runs at, if launchd has it scheduled
+    hourly by the calendar, as install does; else None."""
+    match job.get("calendar"):
+        case [{"Minute": int(minute)} as entry] if len(entry) == 1 and 0 <= minute < 60:
+            return minute
+    return None
+
+
+def job_period(job):
+    """Roughly how many seconds apart the job's scheduled runs are, or None."""
+    return job_interval(job) or (INTERVAL if job_minute(job) is not None else None)
+
+
+def next_run(minute, after):
+    """The first time after the Unix time after that falls at minute past an hour."""
+    run = datetime.fromtimestamp(after).replace(minute=minute, second=0, microsecond=0)
+    if run.timestamp() <= after:
+        run += timedelta(hours=1)
+    return run.timestamp()
+
+
 def job_lines(job, present):
     """Describe the loaded job from launchd's own record: its schedule, then
     how many times it ran and how the last run ended."""
     when = []
-    interval = job_interval(job)
+    interval, minute = job_interval(job), job_minute(job)
+    if minute is not None:
+        when.append("every hour " + ("on the hour" if minute == 0 else f"at :{minute:02d}"))
+    elif job.get("calendar"):
+        when.append("on a calendar schedule")
     if interval:
         every = duration(interval)
         when.append("every " + (every[2:] if every.startswith("1 ") else every))
@@ -758,7 +805,7 @@ def launch_agent_config():
     return {
         "Label": LABEL,
         "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "checkpoint", "--notify"],
-        "StartInterval": INTERVAL,
+        "StartCalendarInterval": {"Minute": MINUTE},
         "RunAtLoad": True,
         "ProcessType": "Background",
         "StandardOutPath": str(LOG),
@@ -813,7 +860,7 @@ def install(args):
     for line in more:
         print(f"              {line}")
     print(f"  plist:      {PLIST}")
-    print("  runs:       now, then hourly and at each login")
+    print("  runs:       now, then every hour on the hour and at each login")
     print(f"  log:        {LOG}")
     print(f"To remove it: python3 {Path(__file__).resolve()} uninstall")
 
@@ -843,14 +890,17 @@ def duration(seconds):
     return f"{seconds} seconds"
 
 
-def ago(seconds):
-    seconds = max(0, int(seconds))
-    if seconds == 0:
-        return "just now"
+def span(seconds):
+    """A length of time in its largest whole unit, e.g. "22 minutes"."""
+    seconds = max(1, int(seconds))
     for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
         if seconds >= size:
             n = seconds // size
-            return f"{n} {unit}{'' if n == 1 else 's'} ago"
+            return f"{n} {unit}{'' if n == 1 else 's'}"
+
+
+def ago(seconds):
+    return "just now" if int(seconds) <= 0 else f"{span(seconds)} ago"
 
 
 def tilde(path):
@@ -962,6 +1012,7 @@ def show_status(args):
     try:
         paused = read_pause(PAUSE)
     except OSError as exc:
+        paused = None
         field("Paused", f"unknown: {exc}")
     else:
         if paused:
@@ -973,7 +1024,7 @@ def show_status(args):
     # isn't running. launchd skips runs while the Mac sleeps and catches up on
     # wake, so a long sleep can explain it until the next run.
     stale = []
-    stale_after = STALE_RUNS * ((job_interval(job) if loaded else None) or INTERVAL)
+    stale_after = STALE_RUNS * ((job_period(job) if loaded else None) or INTERVAL)
     if loaded and checked is not None and time.time() - checked > stale_after:
         stale = message_lines(f"WARNING: no check in over {duration(stale_after)}; the job may "
                               "have stopped running (normal just after the Mac wakes from a long sleep)")
@@ -991,6 +1042,17 @@ def show_status(args):
         field("Last check", f"{ago(time.time() - checked)}, failed{failing}:",
               *("    " + line for line in reason), *stale)
         field("Log", tilde(LOG))
+    minute = job_minute(job) if loaded else None
+    if minute is not None:
+        now = time.time()
+        if paused and paused.until is None:
+            field("Next checkpoint", "the first hour after you resume")
+        else:
+            # The first scheduled run once any pause has ended.
+            run = next_run(minute, max(now, paused.until - 1) if paused else now)
+            note = ", after the pause ends" if paused else ""
+            field("Next checkpoint", f"{datetime.fromtimestamp(run).strftime('%H:%M')} "
+                                     f"(in {span(run - now)}){note}")
 
     color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
     def section(heading, lines):
@@ -1136,7 +1198,8 @@ def main():
     install_parser = commands.add_parser(
         "install", parents=[paths], help="install and start the hourly LaunchAgent",
         description=f"Record the working tree in {CONFIG}, write {PLIST} and start it with "
-                    "launchctl bootstrap. It runs immediately, then hourly and at each login.")
+                    "launchctl bootstrap. It runs immediately, then every hour on the hour and at each "
+                    "login; if the Mac is asleep on the hour, it runs when it wakes.")
     install_parser.add_argument("--show", action="store_true",
                                 help="print the config and plist without writing or installing anything")
 
