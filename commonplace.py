@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import functools
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -908,6 +909,12 @@ def ago(seconds):
     return "just now" if int(seconds) <= 0 else f"{span(seconds)} ago"
 
 
+def until(seconds):
+    """A time to come, in minutes rounded up, so it agrees with clock times
+    shown to the minute: at 14:00:14, 15:00 is "in 1 hour", not 59 minutes."""
+    return f"in {span(math.ceil(seconds / 60) * 60)}"
+
+
 def tilde(path):
     """Show a path under the home folder as ~/..."""
     try:
@@ -1057,7 +1064,7 @@ def show_status(args):
             run = next_run(minute, max(now, paused.until - 1) if paused else now)
             note = ", after the pause ends" if paused else ""
             field("Next checkpoint", f"{datetime.fromtimestamp(run).strftime('%H:%M')} "
-                                     f"(in {span(run - now)}){note}")
+                                     f"({until(run - now)}){note}")
 
     color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
     def section(heading, lines):

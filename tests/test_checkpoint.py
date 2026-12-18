@@ -721,8 +721,15 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(commonplace.next_run(15, at(12, 10)), at(12, 15))
         self.assertEqual(commonplace.next_run(0, at(23, 59, 59)), datetime(2026, 12, 19, 0, 0).timestamp())
 
+    def test_until_rounds_up_to_the_minute(self):
+        self.assertEqual(commonplace.until(3600), "in 1 hour")
+        self.assertEqual(commonplace.until(3586), "in 1 hour")  # at 14:00:14, for 15:00
+        self.assertEqual(commonplace.until(3540), "in 59 minutes")  # at 14:01:00
+        self.assertEqual(commonplace.until(3539), "in 59 minutes")
+        self.assertEqual(commonplace.until(30), "in 1 minute")  # at 14:59:30
+
     def test_status_shows_next_checkpoint(self):
-        self.assertRegex(self.status_with_last_check(60), r"Next checkpoint: [0-9]{2}:00 \(in [0-9]+ (minutes?|seconds?)\)\n")
+        self.assertRegex(self.status_with_last_check(60), r"Next checkpoint: [0-9]{2}:00 \(in (1 hour|[0-9]+ minutes?)\)\n")
         self.assertNotIn("Next checkpoint", self.status_with_last_check(60, {"run interval": "3600 seconds"}))
         self.assertNotIn("Next checkpoint", self.status_with_last_check(60, job=False))
         pause = self.tool_dir / "paused.json"
