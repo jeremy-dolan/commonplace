@@ -27,6 +27,8 @@ commonplace checkpoint              # take a checkpoint now
 commonplace checkpoint -n           # see what would be committed (--dry-run)
 commonplace show                    # inspect the latest checkpoint
 commonplace show HEAD~1             # ...or any other commit
+commonplace pause                   # stop scheduled checkpoints (or: pause 2h)
+commonplace resume                  # ...and restart them
 
 # To stop the hourly job (keeps history and config):
 commonplace uninstall
@@ -225,6 +227,24 @@ launchctl print "gui/$(id -u)/net.jeremydolan.commonplace.checkpoint"
 tail -f ~/.commonplace/checkpoint.log
 ```
 
+Pause scheduled checkpoints, for example while you restore or reorganize files
+and check the result before it is recorded:
+
+```sh
+commonplace pause                   # until you resume
+commonplace pause 2h                # or for a while: 30m, 2h, 1d
+commonplace resume
+```
+
+If a checkpoint is running, `pause` waits for it to finish, so once it returns
+nothing will commit behind your back. The job keeps its schedule but skips the
+checkpoint, and status shows the pause and "skipped" as the last check. Manual
+`commonplace checkpoint` still works while paused, so you can record the
+result yourself once it looks right. Pausing again changes when the pause ends
+but not when it started. While paused, the job shows a macOS notification once
+a day, so a forgotten pause doesn't quietly stop your history. A pause is kept
+in `~/.commonplace/paused.json`; deleting that file resumes too.
+
 Print the configured working tree, for use in aliases and scripts:
 
 ```sh
@@ -247,6 +267,8 @@ section, so a misspelled one can't silently fall back to its default.
 - **Use a different Python, or after moving this project:** run
   `commonplace uninstall`, then `commonplace install` again (no options needed,
   since the config is kept).
+- **Stop it for a while:** `commonplace pause`, then `commonplace resume` (see
+  [Everyday use](#everyday-use)).
 - **Stop it:** `commonplace uninstall` stops the job with `launchctl bootout`
   and deletes the plist. It leaves the config, Git history, log and
   notification state in place.
@@ -294,6 +316,7 @@ removes is their ability to change *what is recorded*.
 | `~/.commonplace/config` | Working tree, Git directory and rules setting, written by `install`; safe to edit |
 | `~/.commonplace/checkpoint.log` | Output of scheduled runs (append-only, not rotated) |
 | `~/.commonplace/checkpoint-state.json` | Failure-notification state |
+| `~/.commonplace/paused.json` | A pause from `commonplace pause`; deleting it resumes |
 | `~/.commonplace/last-check.json` | When the last checkpoint ran and how it went, for `status` |
 | `~/.commonplace/checkpoint.lock` | Prevents overlapping checkpoints |
 | `~/.commonplace/repo.git` | The Git directory, if you create it there as above |
@@ -316,6 +339,10 @@ and checkpoints of folders other than the configured one never notify.
 failure and when you were last notified. Deleting it is safe; the next failure
 will notify again. If a notification can't be delivered, the state is left
 unchanged so the next run tries again.
+
+While checkpoints are [paused](#everyday-use), scheduled runs show a
+notification instead once the pause is a day old, and once a day after that,
+until you resume. Failures aren't tracked while paused, since nothing runs.
 
 Notifications come from `osascript`, so macOS lists them under Script Editor
 in System Settings → Notifications. Make sure they are allowed there. To check:
@@ -387,8 +414,8 @@ LaunchAgent.
 Polling records observed snapshots, not every individual edit. A sync service
 can still be syncing during a checkpoint, and there is no transactional
 guarantee across files. Concurrent manual Git operations are not safe: run
-`commonplace uninstall` before doing manual index, branch or working-tree
-operations, and `commonplace install` afterwards. Git configuration and
+`commonplace pause` before doing manual index, branch or working-tree
+operations, and `commonplace resume` afterwards. Git configuration and
 attributes can change what is actually stored, such as line endings or the
 output of clean filters, and filters you have configured may have external
 side effects. Unless [rules come from the Git directory

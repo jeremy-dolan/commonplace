@@ -738,6 +738,81 @@ class CheckpointTests(unittest.TestCase):
             self.assertIn("skipped", self.run_checkpoint("--dry-run"))
         self.assertIn("+new.md (+1)", self.run_checkpoint())
 
+    def test_pause_skips_scheduled_runs_until_resumed(self):
+        self.write_config()
+        self.write("new.md", "new")
+        head = self.git("rev-parse", "HEAD")
+        result = self.cli("pause")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("until resumed", result.stdout)
+        self.assertEqual(self.cli("checkpoint", "--notify").returncode, 0)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        status = self.cli("status").stdout
+        self.assertRegex(status, r"Paused: since .*, until resumed with commonplace resume\n")
+        self.assertRegex(status, RECENT + "skipped: auto-commits are paused")
+        # A dry run still previews, and a manual checkpoint still commits.
+        self.assertIn("Would checkpoint", self.cli("checkpoint", "--notify", "-n").stdout)
+        self.write("manual.md", "manual")
+        self.assertEqual(self.cli("checkpoint").returncode, 0)
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), head)
+        self.write("later.md", "later")
+        self.assertEqual(self.cli("resume").stdout, "Auto-commits resumed\n")
+        self.assertNotIn("Paused:", self.cli("status").stdout)
+        self.assertEqual(self.cli("checkpoint", "--notify").returncode, 0)
+        self.assertIn("+later.md", self.git("log", "-1", "--format=%s"))
+        self.assertEqual(self.cli("resume").stdout, "Auto-commits were not paused\n")
+
+    def test_pause_only_affects_the_configured_repo(self):
+        self.write_config()
+        self.cli("pause")
+        other = self.make_ordinary_repo("other")
+        (other / "note.md").write_text("note")
+        self.assertEqual(self.cli("checkpoint", "--notify", "--work-tree", str(other)).returncode, 0)
+        self.assertEqual(subprocess.check_output(["git", "-C", str(other), "rev-list", "--count", "HEAD"]),
+                         b"1\n")
+
+    def test_pause_for_a_time_expires(self):
+        self.tool_dir.mkdir()
+        pause = self.tool_dir / "paused.json"
+        result = self.cli("pause", "2h")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads(pause.read_text())
+        self.assertAlmostEqual(record["until"] - record["since"], 7200, delta=5)
+        self.assertIsNotNone(commonplace.read_pause(pause))
+        self.assertIsNone(commonplace.read_pause(pause, now=record["since"] + 7200))
+        self.assertEqual(self.cli("pause", "2x").returncode, 2)
+        self.assertEqual(self.cli("pause", "0h").returncode, 2)
+
+    def test_pausing_again_keeps_when_it_started(self):
+        self.tool_dir.mkdir()
+        pause = self.tool_dir / "paused.json"
+        pause.write_text(json.dumps({"since": 1000, "until": None}))
+        self.cli("pause", "30m")
+        record = json.loads(pause.read_text())
+        self.assertEqual(record["since"], 1000)
+        self.assertAlmostEqual(record["until"], time.time() + 1800, delta=5)
+        self.assertAlmostEqual(record["reminded"], time.time(), delta=5)
+
+    def test_unreadable_pause_still_pauses(self):
+        self.tool_dir.mkdir()
+        pause = self.tool_dir / "paused.json"
+        pause.write_text("not json")
+        self.assertEqual(commonplace.read_pause(pause),
+                         commonplace.Pause(pause.stat().st_mtime, None, None))
+
+    def test_pause_waits_for_a_running_checkpoint(self):
+        self.tool_dir.mkdir()
+        with (self.tool_dir / "checkpoint.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            process = subprocess.Popen([sys.executable, "-c", CLI_WITHOUT_LAUNCHD, str(SCRIPT), "pause"],
+                                       stdout=subprocess.PIPE, text=True, env={**os.environ, "HOME": str(self.home)})
+            self.addCleanup(process.stdout.close)
+            self.addCleanup(process.kill)
+            self.assertEqual(process.stdout.readline(), "Waiting for the running checkpoint to finish...\n")
+            self.assertFalse((self.tool_dir / "paused.json").exists())
+        self.assertEqual(process.wait(timeout=30), 0)
+        self.assertTrue((self.tool_dir / "paused.json").exists())
+
     def test_detached_head(self):
         self.git("checkout", "--detach")
         self.assertIn("detached", self.run_checkpoint(ok=False))
@@ -809,6 +884,48 @@ class FailureNotificationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PauseReminderTests(unittest.TestCase):
+    """Exercise the daily "still paused" reminder with a stub instead of osascript."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "paused.json"
+        self.path.write_text(json.dumps({"since": 0, "until": None}))
+        self.sent = []
+        self.deliver = True
+
+    def run_at(self, hours):
+        def send(message):
+            self.sent.append(message)
+            return self.deliver
+        pause = commonplace.read_pause(self.path, now=hours * 3600)
+        commonplace.remind_paused(self.path, pause, send=send, now=hours * 3600)
+
+    def test_daily_reminder(self):
+        for hour in range(24):
+            self.run_at(hour)
+        self.assertEqual(self.sent, [])
+        self.run_at(24)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("Auto-commits paused since", self.sent[0])
+        self.assertIn("commonplace resume", self.sent[0])
+        for hour in range(25, 48):
+            self.run_at(hour)
+        self.assertEqual(len(self.sent), 1)
+        self.run_at(48)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(json.loads(self.path.read_text()),
+                         {"since": 0, "until": None, "reminded": 48 * 3600})
+
+    def test_undelivered_reminder_is_retried(self):
+        self.deliver = False
+        self.run_at(24)
+        self.run_at(25)
+        self.assertEqual(len(self.sent), 2)
+        self.assertNotIn("reminded", json.loads(self.path.read_text()))
 
 
 class GitTimeoutTests(unittest.TestCase):

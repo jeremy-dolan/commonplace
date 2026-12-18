@@ -30,9 +30,10 @@ LOCK = HOME_DIR / "checkpoint.lock"
 LOG = HOME_DIR / "checkpoint.log"
 STATE = HOME_DIR / "checkpoint-state.json"
 LAST_CHECK = HOME_DIR / "last-check.json"
+PAUSE = HOME_DIR / "paused.json"
 INTERVAL = 60 * 60  # seconds between scheduled checkpoints, as install writes it
 STALE_RUNS = 3  # status warns when the last check is older than this many intervals
-REMIND_AFTER = 24 * 60 * 60  # seconds between "still failing" notifications
+REMIND_AFTER = 24 * 60 * 60  # seconds between "still failing" or "still paused" notifications
 # Seconds before a Git command is stopped. status, add and commit may have to read
 # every changed file, which can be slow if a sync service must download it first.
 GIT_TIMEOUT = 45
@@ -512,6 +513,11 @@ def notify(message):
     return True
 
 
+def clock(seconds):
+    """A Unix time as local date and time, e.g. "Dec 17 14:00"."""
+    return datetime.fromtimestamp(seconds).strftime("%b %-d %H:%M")
+
+
 def timestamp(value, default=None):
     """value if it is a usable Unix time, else default. The state files are
     JSON that anyone can edit, so their fields can't be trusted to be numbers."""
@@ -544,7 +550,7 @@ def track_failures(state_path, error, *, send=notify, now=None):
             return
         since = timestamp(state.get("since"), now) if failing else now
         if failing:
-            started = datetime.fromtimestamp(since).strftime("%b %-d %H:%M")
+            started = clock(since)
             message = f"Still failing (since {started}): {error}"
         else:
             message = f"Checkpoint failed: {error}"
@@ -582,6 +588,102 @@ def record_check(path, error, result, *, now=None):
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(record) + "\n")
         tmp.replace(path)
+    except OSError as exc:
+        log(f"WARNING: could not save {path}: {exc}", error=True)
+
+
+def write_json(path, data):
+    """Replace the JSON file at path atomically."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data) + "\n")
+    tmp.replace(path)
+
+
+@contextlib.contextmanager
+def checkpoint_lock():
+    """Hold the lock that checkpoints hold while they run, waiting for any
+    running checkpoint to finish."""
+    HOME_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with LOCK.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Waiting for the running checkpoint to finish...", flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+class Pause(NamedTuple):
+    since: float
+    until: float | None  # None: until resumed
+    reminded: float | None  # when the last "still paused" notification was shown
+
+
+def read_pause(path, now=None):
+    """The pause recorded at path, or None if there is none or it has expired.
+    A file that can't be parsed still counts as a pause that lasts until
+    resumed, since it was written to stop checkpoints."""
+    now = time.time() if now is None else now
+    try:
+        modified = path.stat().st_mtime
+    except FileNotFoundError:
+        return None
+    data = read_json(path)
+    pause = Pause(timestamp(data.get("since"), modified), timestamp(data.get("until")),
+                  timestamp(data.get("reminded")))
+    return None if pause.until is not None and pause.until <= now else pause
+
+
+def pause_duration(text):
+    """Seconds in a duration such as 30m, 2h or 1d, for argparse."""
+    match = re.fullmatch(r"([1-9][0-9]{0,3})([mhd])", text)
+    if not match:
+        raise argparse.ArgumentTypeError(f"invalid duration {text!r}: use a number and m, h or d, "
+                                         "e.g. 30m, 2h or 1d")
+    return int(match[1]) * {"m": 60, "h": 3600, "d": 86400}[match[2]]
+
+
+def pause_lines(pause):
+    """Describe a pause: since when, until when."""
+    until = "until resumed with commonplace resume" if pause.until is None else f"until {clock(pause.until)}"
+    return [f"since {clock(pause.since)}, {until}", "scheduled checkpoints are skipped; manual ones still run"]
+
+
+def pause_checkpoints(args):
+    """Stop scheduled checkpoints, after any running checkpoint finishes."""
+    now = time.time()
+    with checkpoint_lock():
+        current = read_pause(PAUSE, now)
+        # Pausing again changes when it ends, not when checkpoints stopped, and
+        # counts as a reminder: you know it is paused.
+        record = {"since": current.since if current else now,
+                  "until": None if args.duration is None else now + args.duration}
+        if current:
+            record["reminded"] = now
+        write_json(PAUSE, record)
+    lines = pause_lines(read_pause(PAUSE, now) or Pause(now, None, None))
+    print(f"Auto-commits paused {lines[0]}")
+    print(f"({lines[1]})")
+
+
+def resume_checkpoints(args):
+    """Lift a pause, after any running checkpoint finishes."""
+    with checkpoint_lock():
+        paused = read_pause(PAUSE) is not None
+        PAUSE.unlink(missing_ok=True)  # also removes an expired pause
+    print("Auto-commits resumed" if paused else "Auto-commits were not paused")
+
+
+def remind_paused(path, pause, *, send=notify, now=None):
+    """Notify once a day while scheduled checkpoints stay paused. Call with the
+    checkpoint lock held, so resume can't remove the pause meanwhile."""
+    now = time.time() if now is None else now
+    if now - (pause.reminded or pause.since) < REMIND_AFTER:
+        return
+    if not send(f"Auto-commits paused since {clock(pause.since)}; run 'commonplace resume' to restart them."):
+        return  # Leave the record alone so the next run tries again.
+    try:
+        write_json(path, {**pause._asdict(), "reminded": now})
     except OSError as exc:
         log(f"WARNING: could not save {path}: {exc}", error=True)
 
@@ -857,6 +959,14 @@ def show_status(args):
     else:
         field("LaunchAgent", "not installed")
 
+    try:
+        paused = read_pause(PAUSE)
+    except OSError as exc:
+        field("Paused", f"unknown: {exc}")
+    else:
+        if paused:
+            field("Paused", *pause_lines(paused))
+
     last = read_json(LAST_CHECK)
     checked = timestamp(last.get("time"))
     # The job records every run, even with no changes, so an old record means it
@@ -873,7 +983,7 @@ def show_status(args):
         field("Last check", f"{ago(time.time() - checked)}, {last.get('result')}", *stale)
     else:
         since = timestamp(last.get("failing_since"), checked)
-        failing = (f" (failing since {datetime.fromtimestamp(since).strftime('%b %-d %H:%M')})"
+        failing = (f" (failing since {clock(since)})"
                    if since < checked else "")
         # Mark and indent the reason, so it reads as why that check failed, not
         # as current state; "ERROR:" matches how the log shows it.
@@ -955,7 +1065,7 @@ def run(args):
     # one-off checkpoint of another folder can't hide its failures. Paths from
     # the config are that repository, even if resolving them failed.
     configured = args.work_tree is None
-    error = result = None
+    error = result = paused = None
     with contextlib.ExitStack() as stack:
         try:
             resolve_paths(args)
@@ -969,7 +1079,15 @@ def run(args):
                 if args.dry_run:
                     log("Another checkpoint is running; skipped")
                 return 0  # Not a result, so it doesn't change the failure state.
-            result = checkpoint(args)
+            # A pause stops scheduled runs (the LaunchAgent passes --notify);
+            # manual checkpoints still run.
+            if args.notify and not args.dry_run and (configured or is_configured_repo(args)):
+                paused = read_pause(PAUSE)
+            if paused:
+                remind_paused(PAUSE, paused)
+                result = "skipped: auto-commits are paused"
+            else:
+                result = checkpoint(args)
         except (CheckpointError, OSError) as exc:
             log(f"ERROR: {exc}", error=True)
             error = exc
@@ -982,7 +1100,7 @@ def run(args):
         # nothing about staging and committing, so it records nothing either.
         if not args.dry_run and (configured or is_configured_repo(args)):
             record_check(LAST_CHECK, error, result)
-            if args.notify:
+            if args.notify and not paused:
                 track_failures(STATE, error)
     return 1 if error else 0
 
@@ -1012,7 +1130,8 @@ def main():
                             help="manual override for intentional bulk deletions")
     checkpoint_parser.add_argument("--notify", action="store_true",
                             help="show a macOS notification when checkpoints start failing, daily while they "
-                            "keep failing, and when they recover (the LaunchAgent uses this)")
+                            "keep failing, and when they recover; the LaunchAgent uses this, and a pause "
+                            "skips only runs with it")
 
     install_parser = commands.add_parser(
         "install", parents=[paths], help="install and start the hourly LaunchAgent",
@@ -1041,6 +1160,19 @@ def main():
     show_parser.add_argument("revision", nargs="?", default="HEAD",
                              help="any Git revision (default: HEAD)")
 
+    pause_parser = commands.add_parser(
+        "pause", help="stop scheduled checkpoints until resumed",
+        description="Stop scheduled checkpoints, until you run resume or for the time given; "
+                    "manual checkpoints still run. Any checkpoint already running finishes first, "
+                    "so once this returns none is running. While paused, the scheduled job shows a "
+                    "macOS notification once a day.")
+    pause_parser.add_argument("duration", nargs="?", type=pause_duration,
+                              help="how long to pause, e.g. 30m, 2h or 1d (default: until resumed)")
+
+    commands.add_parser(
+        "resume", help="restart scheduled checkpoints",
+        description="Lift a pause; the next scheduled checkpoint runs as usual.")
+
     commands.add_parser(
         "worktree", help="print the configured working tree",
         description=f"Print the working tree recorded in {CONFIG}, for use in aliases and scripts, "
@@ -1056,8 +1188,9 @@ def main():
             return 1
         print(f"\nRun '{parser.prog} --help' for commands.")
         return 0
-    if args.command in ("uninstall", "status", "worktree"):
-        handler = {"uninstall": uninstall, "status": show_status, "worktree": print_work_tree}[args.command]
+    if args.command in ("uninstall", "status", "pause", "resume", "worktree"):
+        handler = {"uninstall": uninstall, "status": show_status, "pause": pause_checkpoints, "resume": resume_checkpoints,
+                   "worktree": print_work_tree}[args.command]
     else:
         if args.work_tree is not None:
             args.work_tree = args.work_tree.expanduser().resolve()
