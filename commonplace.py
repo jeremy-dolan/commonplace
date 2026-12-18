@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from datetime import datetime, timedelta
@@ -83,10 +84,14 @@ def git_command(args, *command, discover=False):
     Only discover=True lets Git find the repository through the working tree's
     .git, which is in the synced folder and can change at any time: after
     verify_repo has checked it, every command names the Git directory itself.
+    An index file in args.index_file replaces the Git directory's own.
     """
     # Do not inherit overrides that could direct Git at another repository/index.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     git_dir = getattr(args, "git_dir", None)
+    index_file = getattr(args, "index_file", None)
+    if index_file is not None and not discover:
+        env["GIT_INDEX_FILE"] = str(index_file)
     pin = [] if discover or git_dir is None else [f"--git-dir={git_dir}", f"--work-tree={args.work_tree}"]
     # With rules from the Git directory only, attributes come from an empty tree
     # instead of the working tree's .gitattributes (info/attributes still apply).
@@ -1105,6 +1110,61 @@ def show_commit(args):
     os.execve(argv[0], argv, env)
 
 
+def show_diff(args):
+    """Show what the next checkpoint would commit, as a diff from the latest
+    checkpoint, through Git's pager; return Git's exit status.
+
+    Git works on a throwaway copy of the index, where new files are marked
+    intent-to-add so git diff shows them in full. The real index is never
+    written, and no file contents are stored: add -N records only the empty
+    file's object, once. Unlike show, Git runs as a child process, so the
+    copy can be deleted when it exits.
+    """
+    resolve_paths(args)
+    if not args.rules_from_worktree:
+        use_git_dir_rules(args)  # diffs then ignore the working tree's .gitattributes
+    with tempfile.TemporaryDirectory(prefix="commonplace-diff-") as temp:
+        # Git replaces the index by renaming a new file over it, so the copy is
+        # always one whole version, even if a checkpoint is running. copy2 keeps
+        # its modification time, which Git compares with files' to catch ones
+        # changed, without changing size, just after the index was written.
+        index = args.git_dir / "index"
+        args.index_file = Path(temp) / "index"
+        if index.exists():
+            shutil.copy2(index, args.index_file)
+        rows = changes(args)  # the same choice of new files a checkpoint makes
+        try:
+            check_nested_repos(rows)
+        except CheckpointError as exc:
+            print(f"Not shown: {exc}", file=sys.stderr)
+        # Literal pathspecs, so a name like "*.md" matches only itself; --force,
+        # since changes() has applied the ignore rules (with git-dir-only rules,
+        # without the working tree's .gitignore, which git add would apply).
+        new = b"".join(b":(literal)" + os.fsencode(path) + b"\0"
+                       for xy, path in rows if xy == "??" and not path.endswith("/"))
+        if new:
+            git(args, "add", "--intent-to-add", "--force", "--pathspec-from-file=-",
+                "--pathspec-file-nul", input=new)
+        if git(args, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0:
+            base = "HEAD"
+        else:  # no checkpoint yet: everything is new
+            base = os.fsdecode(output(args, "hash-object", "-t", "tree", "--no-filters", "/dev/null")).strip()
+        argv, env = git_command(args, "diff", base, "--")
+        if "GIT_PAGER" in os.environ:
+            env["GIT_PAGER"] = os.environ["GIT_PAGER"]  # a display preference, safe to keep
+        sys.stdout.flush()
+        sys.stderr.flush()
+        process = subprocess.Popen(argv, env=env)
+        # Ctrl-C reaches Git and its pager, which handle it; wait for them, so
+        # the copy outlives Git and the prompt returns only after the pager.
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            code = process.wait()
+        finally:
+            signal.signal(signal.SIGINT, previous)
+    return code if code >= 0 else 128 - code  # killed by a signal: as a shell reports it
+
+
 def print_work_tree(args):
     config = read_config()
     if config is None:
@@ -1223,6 +1283,11 @@ def main():
     show_parser.add_argument("revision", nargs="?", default="HEAD",
                              help="any Git revision (default: HEAD)")
 
+    commands.add_parser(
+        "diff", parents=[paths], help="show what the next checkpoint would commit, as a diff",
+        description="Show the changes since the latest checkpoint, as git diff would, including "
+                    "new files in full: what the next checkpoint would commit. Nothing is staged.")
+
     pause_parser = commands.add_parser(
         "pause", help="stop scheduled checkpoints until resumed",
         description="Stop scheduled checkpoints, until you run resume or for the time given; "
@@ -1265,10 +1330,9 @@ def main():
             parser.error("git executable not found")
         if args.command == "checkpoint":
             return run(args)
-        handler = show_commit if args.command == "show" else install
+        handler = {"show": show_commit, "diff": show_diff}.get(args.command, install)
     try:
-        handler(args)
-        return 0
+        return handler(args) or 0  # only diff returns a status of its own
     except (CheckpointError, OSError, subprocess.TimeoutExpired) as exc:
         log(f"ERROR: {exc}", error=True)
         return 1

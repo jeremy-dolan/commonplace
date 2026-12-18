@@ -27,6 +27,7 @@ commonplace checkpoint              # take a checkpoint now
 commonplace checkpoint -n           # see what would be committed (--dry-run)
 commonplace show                    # inspect the latest checkpoint
 commonplace show HEAD~1             # ...or any other commit
+commonplace diff                    # see changes since the latest checkpoint
 commonplace pause                   # stop scheduled checkpoints (or: pause 2h)
 commonplace resume                  # ...and restart them
 
@@ -214,6 +215,16 @@ commonplace show 8b07d4e
 This runs `git show` on the configured repository, so your Git settings for
 colour, pager and diffs apply. With rules from the Git directory only, the
 working tree's `.gitattributes` has no effect on the diff here either.
+
+See what has changed since the latest checkpoint, as a diff, also through
+Git's pager:
+
+```sh
+commonplace diff
+```
+
+Unlike a plain `git diff`, this includes new files in full, chosen by the same
+rules as checkpoints: it shows what the next checkpoint would commit.
 
 Take a checkpoint now, for example before a big reorganization, or preview one:
 

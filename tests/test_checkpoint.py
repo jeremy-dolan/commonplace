@@ -68,10 +68,13 @@ class CheckpointTests(unittest.TestCase):
     def write(self, path, content):
         (self.work / path).write_text(content)
 
-    def cli(self, *args):
+    def cli(self, *args, env=None):
         return subprocess.run([sys.executable, "-c", CLI_WITHOUT_LAUNCHD, str(SCRIPT), *args],
                               capture_output=True, text=True,
-                              env={**os.environ, "HOME": str(self.home)})
+                              env={**os.environ, "HOME": str(self.home), **(env or {})})
+
+    def objects(self):
+        return {path.relative_to(self.repo) for path in (self.repo / "objects").rglob("*") if path.is_file()}
 
     def run_checkpoint(self, *args, ok=True):
         result = self.cli("checkpoint", "--work-tree", str(self.work), "--git-dir", str(self.repo), *args)
@@ -502,6 +505,83 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn("+changed", self.cli("show").stdout)
         self.write_config(rules_from_worktree=True)
         self.assertIn("Binary files", self.cli("show").stdout)
+
+    def test_diff_shows_next_checkpoint_without_writing(self):
+        self.write_config()
+        with (self.repo / "info/exclude").open("a") as f:
+            f.write("\nsecret.md\n")
+        self.write("README.md", "changed")
+        self.write("new file.md", "brand new")
+        self.write("secret.md", "hidden")
+        self.write("s*.md", "starred")  # as a glob it would match secret.md too
+        (self.work / "keep.md").unlink()
+        pending = self.git("status", "--porcelain")  # may refresh the index, so first
+        index = (self.repo / "index").read_bytes()
+        objects, refs = self.objects(), self.git("show-ref", "--head")
+        temp = Path(self.temp.name) / "tmp"
+        temp.mkdir()
+        result = self.cli("diff", env={"TMPDIR": str(temp)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("\n-initial\n", result.stdout)
+        self.assertIn("\n+changed\n", result.stdout)
+        self.assertIn("+++ b/new file.md", result.stdout)
+        self.assertIn("\n+brand new\n", result.stdout)
+        self.assertIn("+++ b/s*.md\n", result.stdout)
+        self.assertIn("deleted file mode", result.stdout)
+        self.assertIn("\n-keep\n", result.stdout)
+        self.assertNotIn("hidden", result.stdout)
+        # Nothing changed or left behind but, at most, the empty file's object.
+        self.assertEqual(index, (self.repo / "index").read_bytes())
+        empty = self.git("hash-object", "-t", "blob", "/dev/null")
+        self.assertLessEqual(self.objects() - objects, {Path("objects", empty[:2], empty[2:])})
+        self.assertEqual(refs, self.git("show-ref", "--head"))
+        self.assertEqual(pending, self.git("status", "--porcelain"))
+        self.assertEqual(list(temp.iterdir()), [])
+        # And the next checkpoint commits just what the diff showed.
+        self.assertIn("4 files (+2 ~1 -1)", self.run_checkpoint())
+        self.assertEqual(self.cli("diff").stdout, "")
+
+    def test_diff_with_git_dir_only_rules_ignores_worktree_rules(self):
+        self.write(".gitignore", "notes.md\n")
+        self.write(".gitattributes", "*.md -diff\n")
+        self.write("notes.md", "noted")
+        self.write("README.md", "changed")
+        self.write_config(rules_from_worktree=False)
+        result = self.cli("diff")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("+noted", result.stdout)
+        self.assertIn("+changed", result.stdout)
+        self.write_config(rules_from_worktree=True)
+        result = self.cli("diff")
+        self.assertNotIn("noted", result.stdout)
+        self.assertIn("Binary files", result.stdout)
+
+    def test_diff_sees_same_size_edit_made_as_index_was_written(self):
+        # Git catches this edit only by seeing that the file's time is no older
+        # than the index's, so diff's copy of the index must keep that time.
+        self.write_config()
+        self.git("config", "core.trustctime", "false")  # else ctime gives the edit away
+        readme, index = self.work / "README.md", self.repo / "index"
+        # A minute back, so a copy of the index made now would look newer even
+        # to a Git that compares times in whole seconds.
+        then = time.time_ns() - 60 * 10**9
+        os.utime(readme, ns=(then, then))
+        self.git("update-index", "--refresh")  # the index records that time
+        self.write("README.md", "changed")  # the same size as "initial"
+        os.utime(readme, ns=(then, then))
+        os.utime(index, ns=(then, then))
+        self.assertIn("+changed", self.cli("diff").stdout)
+
+    def test_diff_skips_nested_repository(self):
+        self.write_config()
+        nested = self.work / "nested"
+        nested.mkdir()
+        subprocess.run(["git", "init", "-q", str(nested)], check=True)
+        self.write("new.md", "new")
+        result = self.cli("diff")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("+new", result.stdout)
+        self.assertIn("Not shown: Git repository inside the working tree ('nested/')", result.stderr)
 
     def test_status_shows_last_check_and_pending_changes(self):
         self.write_config()
